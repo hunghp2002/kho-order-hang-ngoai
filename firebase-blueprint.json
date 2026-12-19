@@ -1,0 +1,200 @@
+{
+  "entities": {
+    "Product": {
+      "title": "Sản phẩm tồn kho",
+      "description": "Danh mục hàng hóa trong kho buôn kèm giá vốn, giá bán buôn, giá bán lẻ, vị trí kệ và ảnh mẫu",
+      "type": "object",
+      "properties": {
+        "sku": { "type": "string", "description": "Mã SKU sản phẩm", "maxLength": 60 },
+        "name": { "type": "string", "description": "Tên sản phẩm", "maxLength": 200 },
+        "category": { "type": "string", "description": "Nhóm hàng", "maxLength": 100 },
+        "originCountry": { "type": "string", "description": "Quốc gia xuất xứ", "maxLength": 20 },
+        "unit": { "type": "string", "description": "Đơn vị tính", "maxLength": 40 },
+        "shelfLocation": { "type": "string", "description": "Vị trí kệ kho", "maxLength": 80 },
+        "foreignPrice": { "type": "number", "description": "Giá gốc ngoại tệ" },
+        "foreignCurrency": { "type": "string", "description": "Mã ngoại tệ", "maxLength": 10 },
+        "costPrice": { "type": "number", "description": "Giá vốn nhập kho (VNĐ)" },
+        "wholesalePrice": { "type": "number", "description": "Giá bán buôn / giá sỉ (VNĐ)" },
+        "minWholesaleQty": { "type": "number", "description": "Số lượng tối thiểu áp giá sỉ" },
+        "retailPrice": { "type": "number", "description": "Giá bán lẻ (VNĐ)" },
+        "stockQty": { "type": "number", "description": "Số lượng tồn kho hiện tại" },
+        "minStockAlert": { "type": "number", "description": "Định mức cảnh báo sắp hết hàng" },
+        "imageUrl": { "type": "string", "description": "Ảnh sản phẩm để nhận diện & đối chiếu", "maxLength": 250000 },
+        "supplierName": { "type": "string", "description": "Tên xưởng / nhà cung cấp nước ngoài", "maxLength": 150 },
+        "sourceLink": { "type": "string", "description": "Link gốc sản phẩm", "maxLength": 1000 },
+        "notes": { "type": "string", "description": "Ghi chú quy cách sản phẩm", "maxLength": 1000 },
+        "ownerId": { "type": "string", "description": "UID chủ kho sở hữu bản ghi", "maxLength": 128 },
+        "createdByUid": { "type": "string", "description": "UID thành viên tạo bản ghi", "maxLength": 128 },
+        "createdByEmail": { "type": "string", "description": "Email thành viên tạo bản ghi", "maxLength": 200 },
+        "createdAt": { "type": "number", "description": "Thời gian tạo (epoch ms)" },
+        "updatedAt": { "type": "number", "description": "Thời gian cập nhật (epoch ms)" }
+      },
+      "required": [
+        "sku", "name", "category", "originCountry", "unit", "shelfLocation",
+        "foreignPrice", "foreignCurrency", "costPrice", "wholesalePrice",
+        "minWholesaleQty", "retailPrice", "stockQty", "minStockAlert",
+        "imageUrl", "supplierName", "sourceLink", "notes",
+        "ownerId", "createdByUid", "createdByEmail", "createdAt", "updatedAt"
+      ]
+    },
+    "ForeignOrder": {
+      "title": "Đơn nhận order hàng nước ngoài",
+      "description": "Đơn khách đặt hàng quốc tế hoặc lô nhập kho kèm vận đơn, tiền cọc và hình ảnh đối chiếu hàng về",
+      "type": "object",
+      "properties": {
+        "orderCode": { "type": "string", "description": "Mã đơn order", "maxLength": 60 },
+        "customerName": { "type": "string", "description": "Tên khách đặt hoặc lô kho", "maxLength": 150 },
+        "customerPhone": { "type": "string", "description": "Số điện thoại khách", "maxLength": 40 },
+        "customerAddress": { "type": "string", "description": "Địa chỉ giao hàng", "maxLength": 300 },
+        "saleTier": { "type": "string", "description": "Loại đơn: wholesale, retail, stock_import", "maxLength": 20 },
+        "productId": { "type": "string", "description": "ID sản phẩm liên kết trong kho (nếu có)", "maxLength": 120 },
+        "productSku": { "type": "string", "description": "Mã SKU liên kết", "maxLength": 60 },
+        "productName": { "type": "string", "description": "Tên mặt hàng đặt mua", "maxLength": 200 },
+        "variantNote": { "type": "string", "description": "Phân loại màu sắc / kích cỡ / quy cách", "maxLength": 200 },
+        "sourceCountry": { "type": "string", "description": "Nước đặt hàng", "maxLength": 20 },
+        "sourcePlatform": { "type": "string", "description": "Sàn / nguồn mua (1688, Taobao, Coupang...)", "maxLength": 80 },
+        "sourceLink": { "type": "string", "description": "Link đặt hàng gốc", "maxLength": 1000 },
+        "trackingCode": { "type": "string", "description": "Mã vận đơn quốc tế / mã kiện", "maxLength": 120 },
+        "foreignCurrency": { "type": "string", "description": "Ngoại tệ thanh toán", "maxLength": 10 },
+        "foreignUnitPrice": { "type": "number", "description": "Đơn giá ngoại tệ" },
+        "exchangeRate": { "type": "number", "description": "Tỷ giá quy đổi VNĐ" },
+        "quantity": { "type": "number", "description": "Số lượng khách đặt" },
+        "receivedQty": { "type": "number", "description": "Số lượng thực nhận tại kho VN" },
+        "weightKg": { "type": "number", "description": "Tổng cân nặng kiện hàng (kg)" },
+        "shippingRatePerKg": { "type": "number", "description": "Đơn giá cước vận chuyển (VNĐ/kg)" },
+        "serviceFeeVnd": { "type": "number", "description": "Phí mua hộ / phụ phí nội địa (VNĐ)" },
+        "estimatedUnitCostVnd": { "type": "number", "description": "Giá vốn ước tính về kho / đơn vị (VNĐ)" },
+        "unitSellPriceVnd": { "type": "number", "description": "Đơn giá báo khách (buôn/lẻ VNĐ)" },
+        "totalSellVnd": { "type": "number", "description": "Tổng thành tiền đơn hàng (VNĐ)" },
+        "depositVnd": { "type": "number", "description": "Số tiền khách đã đặt cọc / thanh toán (VNĐ)" },
+        "status": { "type": "string", "description": "Trạng thái vận hành đơn order", "maxLength": 30 },
+        "reconcileStatus": { "type": "string", "description": "Kết quả đối chiếu ảnh & số lượng", "maxLength": 30 },
+        "reconcileNote": { "type": "string", "description": "Ghi chú kiểm đếm / đối chiếu kiện về", "maxLength": 1000 },
+        "orderImage": { "type": "string", "description": "Ảnh mẫu khách gửi đặt hàng", "maxLength": 250000 },
+        "arrivalImage": { "type": "string", "description": "Ảnh chụp thực tế khi hàng về kho để đối chiếu", "maxLength": 250000 },
+        "importedToStock": { "type": "boolean", "description": "Đã cộng số lượng vào tồn kho hay chưa" },
+        "notes": { "type": "string", "description": "Ghi chú đơn hàng", "maxLength": 1000 },
+        "ownerId": { "type": "string", "description": "UID chủ kho", "maxLength": 128 },
+        "createdByUid": { "type": "string", "description": "UID người tạo đơn", "maxLength": 128 },
+        "createdByEmail": { "type": "string", "description": "Email người tạo đơn", "maxLength": 200 },
+        "createdAt": { "type": "number", "description": "Thời gian tạo" },
+        "updatedAt": { "type": "number", "description": "Thời gian cập nhật" }
+      },
+      "required": [
+        "orderCode", "customerName", "customerPhone", "customerAddress", "saleTier",
+        "productId", "productSku", "productName", "variantNote", "sourceCountry",
+        "sourcePlatform", "sourceLink", "trackingCode", "foreignCurrency",
+        "foreignUnitPrice", "exchangeRate", "quantity", "receivedQty", "weightKg",
+        "shippingRatePerKg", "serviceFeeVnd", "estimatedUnitCostVnd",
+        "unitSellPriceVnd", "totalSellVnd", "depositVnd", "status",
+        "reconcileStatus", "reconcileNote", "orderImage", "arrivalImage",
+        "importedToStock", "notes", "ownerId", "createdByUid",
+        "createdByEmail", "createdAt", "updatedAt"
+      ]
+    },
+    "StockMovement": {
+      "title": "Phiếu xuất nhập tồn kho",
+      "description": "Lịch sử phiếu nhập kho, xuất bán buôn, xuất bán lẻ và kiểm kê điều chỉnh kèm ảnh chứng từ",
+      "type": "object",
+      "properties": {
+        "movementCode": { "type": "string", "description": "Mã phiếu kho", "maxLength": 60 },
+        "type": { "type": "string", "description": "Loại phiếu: import, export_wholesale, export_retail, adjustment", "maxLength": 30 },
+        "productId": { "type": "string", "description": "ID sản phẩm", "maxLength": 120 },
+        "productSku": { "type": "string", "description": "Mã SKU", "maxLength": 60 },
+        "productName": { "type": "string", "description": "Tên sản phẩm", "maxLength": 200 },
+        "quantity": { "type": "number", "description": "Số lượng biến động" },
+        "stockBefore": { "type": "number", "description": "Tồn trước giao dịch" },
+        "stockAfter": { "type": "number", "description": "Tồn sau giao dịch" },
+        "unitPriceVnd": { "type": "number", "description": "Đơn giá giao dịch (VNĐ)" },
+        "totalAmountVnd": { "type": "number", "description": "Tổng giá trị phiếu (VNĐ)" },
+        "partnerName": { "type": "string", "description": "Khách nhận hoặc nhà cung cấp", "maxLength": 150 },
+        "partnerPhone": { "type": "string", "description": "SĐT đối tác", "maxLength": 40 },
+        "referenceCode": { "type": "string", "description": "Mã tham chiếu vận đơn / đơn order", "maxLength": 100 },
+        "proofImage": { "type": "string", "description": "Ảnh phiếu cân / kiện hàng xuất nhập", "maxLength": 250000 },
+        "note": { "type": "string", "description": "Ghi chú phiếu kho", "maxLength": 1000 },
+        "ownerId": { "type": "string", "description": "UID chủ kho", "maxLength": 128 },
+        "createdByUid": { "type": "string", "description": "UID nhân viên lập phiếu", "maxLength": 128 },
+        "createdByEmail": { "type": "string", "description": "Email nhân viên lập phiếu", "maxLength": 200 },
+        "createdAt": { "type": "number", "description": "Thời điểm lập phiếu" }
+      },
+      "required": [
+        "movementCode", "type", "productId", "productSku", "productName",
+        "quantity", "stockBefore", "stockAfter", "unitPriceVnd", "totalAmountVnd",
+        "partnerName", "partnerPhone", "referenceCode", "proofImage", "note",
+        "ownerId", "createdByUid", "createdByEmail", "createdAt"
+      ]
+    },
+    "Customer": {
+      "title": "Khách hàng sỉ lẻ & nhà cung cấp",
+      "description": "Hồ sơ đại lý lấy buôn, khách lẻ và xưởng cung cấp nước ngoài kèm theo dõi công nợ",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "description": "Tên khách hàng / đại lý / nguồn hàng", "maxLength": 150 },
+        "phone": { "type": "string", "description": "Số điện thoại / Zalo / WeChat", "maxLength": 40 },
+        "tier": { "type": "string", "description": "Phân nhóm: wholesale_vip, wholesale, retail, supplier", "maxLength": 30 },
+        "address": { "type": "string", "description": "Địa chỉ nhận hàng", "maxLength": 300 },
+        "shippingNote": { "type": "string", "description": "Nhà xe / đơn vị vận chuyển ưu tiên", "maxLength": 300 },
+        "debtVnd": { "type": "number", "description": "Công nợ hiện tại (VNĐ)" },
+        "note": { "type": "string", "description": "Ghi chú chiết khấu / đặc thù khách", "maxLength": 1000 },
+        "ownerId": { "type": "string", "description": "UID chủ kho", "maxLength": 128 },
+        "createdByUid": { "type": "string", "description": "UID người tạo", "maxLength": 128 },
+        "createdByEmail": { "type": "string", "description": "Email người tạo", "maxLength": 200 },
+        "createdAt": { "type": "number", "description": "Thời gian tạo" },
+        "updatedAt": { "type": "number", "description": "Thời gian cập nhật" }
+      },
+      "required": [
+        "name", "phone", "tier", "address", "shippingNote", "debtVnd", "note",
+        "ownerId", "createdByUid", "createdByEmail", "createdAt", "updatedAt"
+      ]
+    },
+    "WarehouseSetting": {
+      "title": "Cấu hình kho, tỷ giá ngoại tệ & phân quyền team xác thực 2 chiều",
+      "description": "Thông tin kho buôn, bảng tỷ giá mặc định, danh sách email được mời và danh sách UID thành viên đã chấp nhận tham gia",
+      "type": "object",
+      "properties": {
+        "warehouseName": { "type": "string", "description": "Tên kho buôn", "maxLength": 150 },
+        "warehousePhone": { "type": "string", "description": "Hotline kho", "maxLength": 40 },
+        "warehouseAddress": { "type": "string", "description": "Địa chỉ kho tại VN", "maxLength": 300 },
+        "rateCNY": { "type": "number", "description": "Tỷ giá Nhân dân tệ (CNY -> VNĐ)" },
+        "rateKRW": { "type": "number", "description": "Tỷ giá Won Hàn (KRW -> VNĐ)" },
+        "rateJPY": { "type": "number", "description": "Tỷ giá Yên Nhật (JPY -> VNĐ)" },
+        "rateUSD": { "type": "number", "description": "Tỷ giá Đô la Mỹ (USD -> VNĐ)" },
+        "rateTHB": { "type": "number", "description": "Tỷ giá Baht Thái (THB -> VNĐ)" },
+        "rateEUR": { "type": "number", "description": "Tỷ giá Euro (EUR -> VNĐ)" },
+        "defaultShippingPerKg": { "type": "number", "description": "Đơn giá cước vận chuyển quốc tế mặc định (VNĐ/kg)" },
+        "ownerId": { "type": "string", "description": "UID chủ kho", "maxLength": 128 },
+        "ownerEmail": { "type": "string", "description": "Email chủ kho", "maxLength": 200 },
+        "invitedEmails": { "type": "array", "description": "Danh sách email thành viên được chủ kho mời" },
+        "memberIds": { "type": "array", "description": "Danh sách UID thành viên đã xác nhận tham gia kho (luôn chứa ownerId)" },
+        "updatedAt": { "type": "number", "description": "Thời gian cập nhật" }
+      },
+      "required": [
+        "warehouseName", "warehousePhone", "warehouseAddress",
+        "rateCNY", "rateKRW", "rateJPY", "rateUSD", "rateTHB", "rateEUR",
+        "defaultShippingPerKg", "ownerId", "ownerEmail", "invitedEmails", "memberIds", "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/products/{productId}": {
+      "schema": "Product",
+      "description": "Danh sách mặt hàng tồn kho cùng giá buôn, giá lẻ và ảnh nhận diện"
+    },
+    "/orders/{orderId}": {
+      "schema": "ForeignOrder",
+      "description": "Danh sách đơn nhận order hàng nước ngoài kèm ảnh đối chiếu mẫu đặt và hàng về"
+    },
+    "/stockMovements/{movementId}": {
+      "schema": "StockMovement",
+      "description": "Nhật ký phiếu nhập kho, phiếu xuất bán buôn/lẻ và điều chỉnh kiểm kê"
+    },
+    "/customers/{customerId}": {
+      "schema": "Customer",
+      "description": "Danh sách khách sỉ, khách lẻ, nhà cung cấp và công nợ"
+    },
+    "/warehouseSettings/{settingId}": {
+      "schema": "WarehouseSetting",
+      "description": "Cấu hình thông tin kho, tỷ giá ngoại tệ và danh sách thành viên team"
+    }
+  }
+}
