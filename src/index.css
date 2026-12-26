@@ -206,9 +206,10 @@ body {
 
 .rate-mini-box {
   background: var(--bg-subtle);
+  border: 1px solid var(--border-subtle);
   border-radius: var(--radius-sm);
   padding: 10px;
-  font-size: 12px;
+  font-size: 11.5px;
 }
 
 .rate-mini-title {
@@ -218,6 +219,30 @@ body {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  gap: 6px;
+}
+
+.rate-live-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--brand-primary);
+}
+
+.rate-live-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #16a34a;
+  box-shadow: 0 0 0 3px rgba(22, 163, 74, 0.18);
+  flex-shrink: 0;
+}
+
+.rate-live-dot.is-manual {
+  background: #d97706;
+  box-shadow: 0 0 0 3px rgba(217, 119, 6, 0.18);
 }
 
 .rate-mini-grid {
@@ -225,6 +250,76 @@ body {
   grid-template-columns: 1fr 1fr;
   gap: 4px 8px;
   color: var(--text-secondary);
+}
+
+.rate-mini-link {
+  color: var(--text-secondary);
+  text-decoration: none;
+  padding: 2px 3px;
+  border-radius: 4px;
+  transition: background-color 0.12s ease, color 0.12s ease;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.rate-mini-link:hover {
+  background: var(--bg-surface);
+  color: var(--brand-primary);
+}
+
+.rate-mini-meta {
+  margin-top: 7px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--border-subtle);
+  font-size: 10.5px;
+  color: var(--text-muted);
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+}
+
+.live-rate-card {
+  background: var(--brand-soft);
+  border: 1px solid rgba(11, 107, 88, 0.22);
+  border-radius: var(--radius-sm);
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.live-rate-card.is-manual {
+  background: #fefce8;
+  border-color: #fde047;
+}
+
+.live-rate-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.google-rate-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+@keyframes spin360 {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.spin-anim {
+  animation: spin360 0.85s linear infinite;
 }
 
 .user-card {

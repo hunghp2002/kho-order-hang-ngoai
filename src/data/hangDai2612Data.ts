@@ -81,7 +81,7 @@ export function buildHangDai2612Products(
     shelfLocation: 'Đợt Hàng Đài 26/12',
     variantBreakdown: item.variantBreakdown,
     pickupStatus: item.pickupStatus,
-    foreignPrice: item.costPrice > 0 ? Math.round(item.costPrice / 815) : 0,
+    foreignPrice: item.costPrice > 0 ? Math.round(item.costPrice / 788) : 0,
     foreignCurrency: COUNTRY_DEFAULT_CURRENCY.TW,
     costPrice: item.costPrice,
     wholesalePrice: item.wholesalePrice,

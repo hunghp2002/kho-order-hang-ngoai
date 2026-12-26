@@ -14,6 +14,25 @@ import {
   MOVEMENT_TYPE_META as MOVEMENT_META,
 } from '../types';
 
+export const LIVE_RATE_REFRESH_INTERVAL_MS = 10 * 60 * 1000; // 10 minutes
+
+export interface LiveRatesMap {
+  rateTWD: number;
+  rateKRW: number;
+  rateTHB: number;
+  rateCNY: number;
+  rateJPY: number;
+  rateUSD: number;
+  rateEUR: number;
+}
+
+export interface LiveRateSnapshot {
+  rates: LiveRatesMap;
+  fetchedAt: number;
+  nextUpdateAt: number;
+  intervalMs: number;
+}
+
 export const DEFAULT_WAREHOUSE_SETTING: Omit<
   WarehouseSetting,
   'id' | 'ownerId' | 'ownerEmail' | 'invitedEmails' | 'memberIds' | 'updatedAt'
@@ -21,15 +40,69 @@ export const DEFAULT_WAREHOUSE_SETTING: Omit<
   warehouseName: 'Kho Hàng Ngoại Đài • Hàn • Thái',
   warehousePhone: '0901 234 567',
   warehouseAddress: 'Kho Tổng Hà Nội / TP.HCM',
-  rateTWD: 815,
-  rateKRW: 19.2,
-  rateTHB: 765,
-  rateCNY: 3620,
-  rateJPY: 172,
-  rateUSD: 25600,
-  rateEUR: 27900,
+  rateTWD: 788,
+  rateKRW: 19.5,
+  rateTHB: 764,
+  rateCNY: 3890.5,
+  rateJPY: 160.6,
+  rateUSD: 25990,
+  rateEUR: 27820,
   defaultShippingPerKg: 150000,
 };
+
+function roundClientRate(val: number): number {
+  if (!Number.isFinite(val) || val <= 0) return 0;
+  return val < 100 ? Math.round(val * 100) / 100 : Math.round(val * 10) / 10;
+}
+
+/**
+ * Fetch live mid-market exchange rates to VND from `/api/exchange-rates`
+ * (with browser-side public FX JSON fallback when running `vite` dev server standalone).
+ */
+export async function fetchLiveExchangeRates(force = false): Promise<LiveRateSnapshot> {
+  try {
+    const res = await fetch(`/api/exchange-rates${force ? '?force=1' : ''}`, {
+      cache: 'no-store',
+    });
+    if (res.ok) {
+      const data = (await res.json()) as LiveRateSnapshot;
+      if (data?.rates?.rateTWD > 0 && data?.rates?.rateUSD > 0) {
+        return data;
+      }
+    }
+  } catch {
+    // Fall through to browser fallback during standalone `vite` dev mode
+  }
+
+  // Standalone Vite dev fallback
+  const cbRes = await fetch('https://latest.currency-api.pages.dev/v1/currencies/usd.json', {
+    cache: 'no-store',
+  });
+  if (!cbRes.ok) {
+    throw new Error('Không thể kết nối máy chủ tỷ giá trực tuyến.');
+  }
+  const json = (await cbRes.json()) as { usd?: Record<string, number> };
+  const r = json.usd || {};
+  const usdVnd = Number(r.vnd);
+  if (!Number.isFinite(usdVnd) || usdVnd <= 0) {
+    throw new Error('Dữ liệu tỷ giá không hợp lệ.');
+  }
+  const now = Date.now();
+  return {
+    rates: {
+      rateTWD: roundClientRate(usdVnd / Number(r.twd)),
+      rateKRW: roundClientRate(usdVnd / Number(r.krw)),
+      rateTHB: roundClientRate(usdVnd / Number(r.thb)),
+      rateCNY: roundClientRate(usdVnd / Number(r.cny)),
+      rateJPY: roundClientRate(usdVnd / Number(r.jpy)),
+      rateUSD: roundClientRate(usdVnd),
+      rateEUR: roundClientRate(usdVnd / Number(r.eur)),
+    },
+    fetchedAt: now,
+    nextUpdateAt: now + LIVE_RATE_REFRESH_INTERVAL_MS,
+    intervalMs: LIVE_RATE_REFRESH_INTERVAL_MS,
+  };
+}
 
 export function getRateForCurrency(
   currency: CurrencyCode,
@@ -38,7 +111,7 @@ export function getRateForCurrency(
   const s = { ...DEFAULT_WAREHOUSE_SETTING, ...(setting || {}) };
   switch (currency) {
     case 'TWD':
-      return s.rateTWD || 815;
+      return s.rateTWD || DEFAULT_WAREHOUSE_SETTING.rateTWD || 788;
     case 'KRW':
       return s.rateKRW;
     case 'THB':
@@ -72,6 +145,15 @@ export function formatShortK(amount: number): string {
 export function formatNumber(amount: number): string {
   const safe = Number.isFinite(amount) ? amount : 0;
   return new Intl.NumberFormat('vi-VN', { maximumFractionDigits: 2 }).format(safe);
+}
+
+export function formatTimeOnly(epochMs: number): string {
+  if (!epochMs) return '—';
+  return new Intl.DateTimeFormat('vi-VN', {
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  }).format(new Date(epochMs));
 }
 
 export function formatDateTime(epochMs: number): string {

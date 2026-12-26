@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowDownToLine,
@@ -24,6 +24,7 @@ import {
   PackagePlus,
   Plus,
   Printer,
+  RefreshCw,
   ScanEye,
   Search,
   ShoppingBag,
@@ -89,11 +90,15 @@ import {
   exportMovementsCsv,
   exportOrdersCsv,
   exportProductsInventoryCsv,
+  fetchLiveExchangeRates,
   formatDateTime,
   formatNumber,
+  formatTimeOnly,
   formatVnd,
   generateCode,
   getRateForCurrency,
+  LIVE_RATE_REFRESH_INTERVAL_MS,
+  type LiveRateSnapshot,
   printInventorySheet,
   printStockVoucher,
 } from './utils/warehouse';
@@ -191,10 +196,84 @@ export function App() {
   const [compareOrder, setCompareOrder] = useState<ForeignOrder | null>(null);
   const [lightbox, setLightbox] = useState<{ url: string; title: string } | null>(null);
 
-  // Settings form state
+  // Settings & continuous 10-minute live exchange rate sync state
   const [teamEmailInput, setTeamEmailInput] = useState('');
   const [seeding, setSeeding] = useState(false);
   const [savingSettings, setSavingSettings] = useState(false);
+  const [liveRateSnap, setLiveRateSnap] = useState<LiveRateSnapshot | null>(null);
+  const [refreshingRates, setRefreshingRates] = useState(false);
+  const [autoSyncRates, setAutoSyncRates] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('khoorder_auto_sync_rates') !== '0';
+    } catch {
+      return true;
+    }
+  });
+  const lastRateFetchRef = useRef<number>(0);
+  const lastSyncedFirestoreKeyRef = useRef<string>('');
+
+  const toggleAutoSyncRates = useCallback((enabled: boolean) => {
+    setAutoSyncRates(enabled);
+    try {
+      window.localStorage.setItem('khoorder_auto_sync_rates', enabled ? '1' : '0');
+    } catch {
+      // Ignore storage quota / privacy mode errors
+    }
+  }, []);
+
+  const refreshRatesNow = useCallback(async (force = false, showToast = false) => {
+    setRefreshingRates(true);
+    try {
+      const snap = await fetchLiveExchangeRates(force);
+      lastRateFetchRef.current = snap.fetchedAt || Date.now();
+      setLiveRateSnap(snap);
+      if (showToast) {
+        setNotice({
+          tone: 'success',
+          text: `Đã cập nhật tỷ giá trực tuyến lúc ${formatTimeOnly(snap.fetchedAt)}: 1 TWD = ${formatNumber(snap.rates.rateTWD)} ₫ • 1 KRW = ${formatNumber(snap.rates.rateKRW)} ₫ • 1 THB = ${formatNumber(snap.rates.rateTHB)} ₫ • 1 USD = ${formatNumber(snap.rates.rateUSD)} ₫.`,
+        });
+      }
+    } catch (err) {
+      if (showToast) {
+        setNotice({
+          tone: 'error',
+          text:
+            err instanceof Error
+              ? err.message
+              : 'Không thể làm mới tỷ giá trực tuyến lúc này. Hệ thống sẽ tự thử lại.',
+        });
+      }
+    } finally {
+      setRefreshingRates(false);
+    }
+  }, []);
+
+  // Continuous 10-minute exchange rate auto-refresh loop
+  useEffect(() => {
+    void refreshRatesNow(false, false);
+
+    const intervalId = window.setInterval(() => {
+      void refreshRatesNow(false, false);
+    }, LIVE_RATE_REFRESH_INTERVAL_MS);
+
+    const handleWakeOrOnline = () => {
+      if (document.visibilityState === 'visible') {
+        const elapsed = Date.now() - lastRateFetchRef.current;
+        if (!lastRateFetchRef.current || elapsed >= LIVE_RATE_REFRESH_INTERVAL_MS) {
+          void refreshRatesNow(false, false);
+        }
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleWakeOrOnline);
+    window.addEventListener('online', handleWakeOrOnline);
+
+    return () => {
+      window.clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', handleWakeOrOnline);
+      window.removeEventListener('online', handleWakeOrOnline);
+    };
+  }, [refreshRatesNow]);
 
   const activeWarehouseId = useMemo(() => {
     if (!user) return '';
@@ -211,21 +290,80 @@ export function App() {
   const isViewingOwnWarehouse = !user || activeWarehouseId === user.uid;
 
   const activeSetting: WarehouseSetting = useMemo(() => {
+    let base: WarehouseSetting;
     if (user && activeWarehouseId !== user.uid) {
       const teamWh = joinedWarehouses.find((w) => w.id === activeWarehouseId);
-      if (teamWh) return { ...DEFAULT_WAREHOUSE_SETTING, ...teamWh };
+      base = teamWh
+        ? { ...DEFAULT_WAREHOUSE_SETTING, ...teamWh }
+        : {
+            id: user.uid,
+            ...DEFAULT_WAREHOUSE_SETTING,
+            ownerId: user.uid,
+            ownerEmail: (user.email || '').toLowerCase(),
+            invitedEmails: [],
+            memberIds: [user.uid],
+            updatedAt: 0,
+          };
+    } else if (ownSetting) {
+      base = { ...DEFAULT_WAREHOUSE_SETTING, ...ownSetting };
+    } else {
+      base = {
+        id: user?.uid || 'default',
+        ...DEFAULT_WAREHOUSE_SETTING,
+        ownerId: user?.uid || '',
+        ownerEmail: (user?.email || '').toLowerCase(),
+        invitedEmails: [],
+        memberIds: user ? [user.uid] : [],
+        updatedAt: 0,
+      };
     }
-    if (ownSetting) return { ...DEFAULT_WAREHOUSE_SETTING, ...ownSetting };
-    return {
-      id: user?.uid || 'default',
-      ...DEFAULT_WAREHOUSE_SETTING,
-      ownerId: user?.uid || '',
-      ownerEmail: (user?.email || '').toLowerCase(),
-      invitedEmails: [],
-      memberIds: user ? [user.uid] : [],
-      updatedAt: 0,
-    };
-  }, [user, activeWarehouseId, joinedWarehouses, ownSetting]);
+
+    if (autoSyncRates && liveRateSnap) {
+      return {
+        ...base,
+        ...liveRateSnap.rates,
+      };
+    }
+    return base;
+  }, [user, activeWarehouseId, joinedWarehouses, ownSetting, autoSyncRates, liveRateSnap]);
+
+  // Keep owner's persisted warehouseSettings document synced with live rates every 10 minutes
+  useEffect(() => {
+    if (!user || !isViewingOwnWarehouse || !ownSetting || !autoSyncRates || !liveRateSnap) {
+      return;
+    }
+    const r = liveRateSnap.rates;
+    const hasDrift =
+      Math.abs((ownSetting.rateTWD || 0) - r.rateTWD) > 0.05 ||
+      Math.abs((ownSetting.rateKRW || 0) - r.rateKRW) > 0.02 ||
+      Math.abs((ownSetting.rateTHB || 0) - r.rateTHB) > 0.05 ||
+      Math.abs((ownSetting.rateCNY || 0) - r.rateCNY) > 0.05 ||
+      Math.abs((ownSetting.rateJPY || 0) - r.rateJPY) > 0.05 ||
+      Math.abs((ownSetting.rateUSD || 0) - r.rateUSD) > 0.5 ||
+      Math.abs((ownSetting.rateEUR || 0) - r.rateEUR) > 0.5;
+
+    if (!hasDrift) return;
+
+    const syncKey = `${user.uid}:${liveRateSnap.fetchedAt}`;
+    if (lastSyncedFirestoreKeyRef.current === syncKey) return;
+
+    const now = Date.now();
+    if (now < (ownSetting.updatedAt || 0)) return;
+
+    lastSyncedFirestoreKeyRef.current = syncKey;
+    void updateDoc(doc(db, 'warehouseSettings', user.uid), {
+      rateTWD: r.rateTWD,
+      rateKRW: r.rateKRW,
+      rateTHB: r.rateTHB,
+      rateCNY: r.rateCNY,
+      rateJPY: r.rateJPY,
+      rateUSD: r.rateUSD,
+      rateEUR: r.rateEUR,
+      updatedAt: now,
+    }).catch(() => {
+      // Ignore transient network errors; liveRateSnap overlay already keeps UI rates accurate
+    });
+  }, [user, isViewingOwnWarehouse, ownSetting, autoSyncRates, liveRateSnap]);
 
   const [settingDraft, setSettingDraft] = useState(DEFAULT_WAREHOUSE_SETTING);
   const [invitedEmailsDraft, setInvitedEmailsDraft] = useState<string[]>([]);
@@ -236,7 +374,7 @@ export function App() {
       warehouseName: activeSetting.warehouseName,
       warehousePhone: activeSetting.warehousePhone,
       warehouseAddress: activeSetting.warehouseAddress,
-      rateTWD: activeSetting.rateTWD || 815,
+      rateTWD: activeSetting.rateTWD || DEFAULT_WAREHOUSE_SETTING.rateTWD,
       rateKRW: activeSetting.rateKRW,
       rateTHB: activeSetting.rateTHB,
       rateCNY: activeSetting.rateCNY,
@@ -1002,13 +1140,13 @@ export function App() {
         warehouseName: (settingDraft.warehouseName.trim() || 'Kho Hàng Ngoại Đài • Hàn • Thái').slice(0, 150),
         warehousePhone: settingDraft.warehousePhone.trim().slice(0, 40),
         warehouseAddress: settingDraft.warehouseAddress.trim().slice(0, 300),
-        rateTWD: Math.max(0.01, Number(settingDraft.rateTWD) || 815),
-        rateKRW: Math.max(0.01, Number(settingDraft.rateKRW) || 19.2),
-        rateTHB: Math.max(0.01, Number(settingDraft.rateTHB) || 765),
-        rateCNY: Math.max(0.01, Number(settingDraft.rateCNY) || 3620),
-        rateJPY: Math.max(0.01, Number(settingDraft.rateJPY) || 172),
-        rateUSD: Math.max(0.01, Number(settingDraft.rateUSD) || 25600),
-        rateEUR: Math.max(0.01, Number(settingDraft.rateEUR) || 27900),
+        rateTWD: Math.max(0.01, Number(settingDraft.rateTWD) || DEFAULT_WAREHOUSE_SETTING.rateTWD || 788),
+        rateKRW: Math.max(0.01, Number(settingDraft.rateKRW) || DEFAULT_WAREHOUSE_SETTING.rateKRW),
+        rateTHB: Math.max(0.01, Number(settingDraft.rateTHB) || DEFAULT_WAREHOUSE_SETTING.rateTHB),
+        rateCNY: Math.max(0.01, Number(settingDraft.rateCNY) || DEFAULT_WAREHOUSE_SETTING.rateCNY),
+        rateJPY: Math.max(0.01, Number(settingDraft.rateJPY) || DEFAULT_WAREHOUSE_SETTING.rateJPY),
+        rateUSD: Math.max(0.01, Number(settingDraft.rateUSD) || DEFAULT_WAREHOUSE_SETTING.rateUSD),
+        rateEUR: Math.max(0.01, Number(settingDraft.rateEUR) || DEFAULT_WAREHOUSE_SETTING.rateEUR),
         defaultShippingPerKg: Math.max(0, Math.round(Number(settingDraft.defaultShippingPerKg) || 0)),
         ownerId: u.uid,
         ownerEmail: (u.email || '').toLowerCase(),
@@ -1327,20 +1465,95 @@ export function App() {
         <div className="sidebar-footer">
           <div className="rate-mini-box">
             <div className="rate-mini-title">
-              <span>Tỷ giá Đài • Hàn • Thái</span>
-              <button
-                type="button"
-                className="btn-ghost-xs"
-                onClick={() => setActiveTab('partners')}
-              >
-                Sửa
-              </button>
+              <span className="rate-live-badge" title="Tự động cập nhật liên tục 10 phút/lần">
+                <span className={`rate-live-dot ${autoSyncRates ? '' : 'is-manual'}`} />
+                <span>{autoSyncRates ? 'Tỷ giá Google (10p)' : 'Tỷ giá khóa tay'}</span>
+              </span>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                <button
+                  id="btn-refresh-live-rates"
+                  type="button"
+                  className="btn-ghost-xs"
+                  disabled={refreshingRates}
+                  title="Cập nhật tỷ giá trực tuyến ngay"
+                  onClick={() => void refreshRatesNow(true, true)}
+                >
+                  <RefreshCw size={12} className={refreshingRates ? 'spin-anim' : ''} />
+                </button>
+                <button
+                  type="button"
+                  className="btn-ghost-xs"
+                  onClick={() => setActiveTab('partners')}
+                >
+                  Cài đặt
+                </button>
+              </div>
             </div>
             <div className="rate-mini-grid mono">
-              <span>🇹🇼 TWD: {formatNumber(activeSetting.rateTWD || 815)}</span>
-              <span>🇰🇷 KRW: {formatNumber(activeSetting.rateKRW)}</span>
-              <span>🇹🇭 THB: {formatNumber(activeSetting.rateTHB)}</span>
-              <span>🇺🇸 USD: {formatNumber(activeSetting.rateUSD)}</span>
+              <a
+                href="https://www.google.com/search?q=1+TWD+to+VND"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="rate-mini-link"
+                title="Đối chiếu 1 TWD sang VND trên Google"
+              >
+                🇹🇼 TWD: {formatNumber(activeSetting.rateTWD || DEFAULT_WAREHOUSE_SETTING.rateTWD || 788)}
+              </a>
+              <a
+                href="https://www.google.com/search?q=1+KRW+to+VND"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="rate-mini-link"
+                title="Đối chiếu 1 KRW sang VND trên Google"
+              >
+                🇰🇷 KRW: {formatNumber(activeSetting.rateKRW)}
+              </a>
+              <a
+                href="https://www.google.com/search?q=1+THB+to+VND"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="rate-mini-link"
+                title="Đối chiếu 1 THB sang VND trên Google"
+              >
+                🇹🇭 THB: {formatNumber(activeSetting.rateTHB)}
+              </a>
+              <a
+                href="https://www.google.com/search?q=1+USD+to+VND"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="rate-mini-link"
+                title="Đối chiếu 1 USD sang VND trên Google"
+              >
+                🇺🇸 USD: {formatNumber(activeSetting.rateUSD)}
+              </a>
+              <a
+                href="https://www.google.com/search?q=1+CNY+to+VND"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="rate-mini-link"
+                title="Đối chiếu 1 CNY sang VND trên Google"
+              >
+                🇨🇳 CNY: {formatNumber(activeSetting.rateCNY)}
+              </a>
+              <a
+                href="https://www.google.com/search?q=1+JPY+to+VND"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="rate-mini-link"
+                title="Đối chiếu 1 JPY sang VND trên Google"
+              >
+                🇯🇵 JPY: {formatNumber(activeSetting.rateJPY)}
+              </a>
+            </div>
+            <div className="rate-mini-meta mono">
+              <span>
+                {liveRateSnap ? `Lúc ${formatTimeOnly(liveRateSnap.fetchedAt)}` : 'Đang đồng bộ...'}
+              </span>
+              <span>
+                {autoSyncRates && liveRateSnap
+                  ? `Kế: ${formatTimeOnly(liveRateSnap.nextUpdateAt)}`
+                  : 'Thủ công'}
+              </span>
             </div>
           </div>
 
@@ -2700,8 +2913,32 @@ export function App() {
                         Công Cụ Tính Nhanh Giá Vốn Hàng Đài (TWD) • Hàn (KRW) • Thái (THB)
                       </h2>
                       <p className="panel-subtitle">
-                        Nhập giá kệ/web ngoại tệ + cước xách tay/bay để ra ngay Giá giao sỉ & Giá bán lẻ
+                        {autoSyncRates
+                          ? `Tỷ giá tự động cập nhật theo Google 10 phút/lần${
+                              liveRateSnap ? ` (vừa đồng bộ lúc ${formatTimeOnly(liveRateSnap.fetchedAt)})` : ''
+                            }`
+                          : 'Đang dùng bảng tỷ giá khóa thủ công trong Cài đặt kho'}
                       </p>
+                    </div>
+                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                      <button
+                        type="button"
+                        className="btn-secondary btn-sm"
+                        disabled={refreshingRates}
+                        onClick={() => void refreshRatesNow(true, true)}
+                      >
+                        <RefreshCw size={13} className={refreshingRates ? 'spin-anim' : ''} /> Làm mới tỷ giá
+                      </button>
+                      {calcCurr !== 'VND' && (
+                        <a
+                          href={`https://www.google.com/search?q=1+${calcCurr}+to+VND`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="btn-secondary btn-sm"
+                        >
+                          <ExternalLink size={13} /> Google 1 {calcCurr}
+                        </a>
+                      )}
                     </div>
                   </div>
                   <div className="panel-body" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
@@ -3020,8 +3257,77 @@ export function App() {
                     />
                   </div>
 
-                  <div className="form-section-title">Bảng tỷ giá ngoại tệ mặc định (VNĐ)</div>
-                  <div className="form-grid-3">
+                  <div className="form-section-title">
+                    Bảng tỷ giá ngoại tệ (VNĐ) — Cập nhật liên tục 10 phút/lần
+                  </div>
+
+                  <div className={`live-rate-card ${autoSyncRates ? '' : 'is-manual'}`}>
+                    <div className="live-rate-header">
+                      <div className="rate-live-badge">
+                        <span className={`rate-live-dot ${autoSyncRates ? '' : 'is-manual'}`} />
+                        <span>
+                          {autoSyncRates
+                            ? 'Đang tự động cập nhật theo tỷ giá Google (10 phút/lần, liên tục)'
+                            : 'Đang khóa tỷ giá thủ công (tạm dừng tự động đồng bộ)'}
+                        </span>
+                      </div>
+                      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                        <button
+                          type="button"
+                          className="btn-secondary btn-sm"
+                          disabled={refreshingRates}
+                          onClick={() => {
+                            if (!autoSyncRates) toggleAutoSyncRates(true);
+                            void refreshRatesNow(true, true);
+                          }}
+                        >
+                          <RefreshCw size={13} className={refreshingRates ? 'spin-anim' : ''} />{' '}
+                          {refreshingRates ? 'Đang cập nhật...' : 'Cập nhật ngay'}
+                        </button>
+                        {isViewingOwnWarehouse && (
+                          <button
+                            type="button"
+                            className={autoSyncRates ? 'btn-secondary btn-sm' : 'btn-primary btn-sm'}
+                            onClick={() => {
+                              const next = !autoSyncRates;
+                              toggleAutoSyncRates(next);
+                              if (next) {
+                                void refreshRatesNow(false, true);
+                              }
+                            }}
+                          >
+                            {autoSyncRates
+                              ? 'Khóa tỷ giá thủ công'
+                              : 'Bật tự động 10 phút/lần'}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="cell-sub">
+                      {liveRateSnap
+                        ? `Lần cập nhật gần nhất: ${formatTimeOnly(liveRateSnap.fetchedAt)} • Lần tự động tiếp theo: ${formatTimeOnly(liveRateSnap.nextUpdateAt)}`
+                        : 'Đang tải tỷ giá trực tuyến mới nhất...'}
+                    </div>
+
+                    <div className="google-rate-links">
+                      {(['TWD', 'KRW', 'THB', 'CNY', 'JPY', 'USD', 'EUR'] as const).map((code) => (
+                        <a
+                          key={code}
+                          href={`https://www.google.com/search?q=1+${code}+to+VND`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="badge badge-neutral"
+                          style={{ textDecoration: 'none' }}
+                          title={`Đối chiếu tỷ giá 1 ${code} sang VND trực tiếp trên Google`}
+                        >
+                          Google 1 {code} ↗
+                        </a>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="form-grid-4">
                     <div>
                       <label htmlFor="rate-twd" className="field-label">
                         🇹🇼 Đài tệ (1 TWD)
@@ -3029,13 +3335,14 @@ export function App() {
                       <input
                         id="rate-twd"
                         type="number"
-                        step="0.5"
+                        step="0.01"
                         disabled={!isViewingOwnWarehouse}
                         className="input mono"
-                        value={settingDraft.rateTWD || 815}
-                        onChange={(e) =>
-                          setSettingDraft({ ...settingDraft, rateTWD: Number(e.target.value) || 0 })
-                        }
+                        value={settingDraft.rateTWD || DEFAULT_WAREHOUSE_SETTING.rateTWD}
+                        onChange={(e) => {
+                          if (autoSyncRates) toggleAutoSyncRates(false);
+                          setSettingDraft({ ...settingDraft, rateTWD: Number(e.target.value) || 0 });
+                        }}
                       />
                     </div>
                     <div>
@@ -3049,9 +3356,10 @@ export function App() {
                         disabled={!isViewingOwnWarehouse}
                         className="input mono"
                         value={settingDraft.rateKRW}
-                        onChange={(e) =>
-                          setSettingDraft({ ...settingDraft, rateKRW: Number(e.target.value) || 0 })
-                        }
+                        onChange={(e) => {
+                          if (autoSyncRates) toggleAutoSyncRates(false);
+                          setSettingDraft({ ...settingDraft, rateKRW: Number(e.target.value) || 0 });
+                        }}
                       />
                     </div>
                     <div>
@@ -3061,29 +3369,14 @@ export function App() {
                       <input
                         id="rate-thb"
                         type="number"
-                        step="0.5"
+                        step="0.01"
                         disabled={!isViewingOwnWarehouse}
                         className="input mono"
                         value={settingDraft.rateTHB}
-                        onChange={(e) =>
-                          setSettingDraft({ ...settingDraft, rateTHB: Number(e.target.value) || 0 })
-                        }
-                      />
-                    </div>
-                    <div>
-                      <label htmlFor="rate-jpy" className="field-label">
-                        🇯🇵 Yên Nhật (1 JPY)
-                      </label>
-                      <input
-                        id="rate-jpy"
-                        type="number"
-                        step="0.1"
-                        disabled={!isViewingOwnWarehouse}
-                        className="input mono"
-                        value={settingDraft.rateJPY}
-                        onChange={(e) =>
-                          setSettingDraft({ ...settingDraft, rateJPY: Number(e.target.value) || 0 })
-                        }
+                        onChange={(e) => {
+                          if (autoSyncRates) toggleAutoSyncRates(false);
+                          setSettingDraft({ ...settingDraft, rateTHB: Number(e.target.value) || 0 });
+                        }}
                       />
                     </div>
                     <div>
@@ -3093,13 +3386,65 @@ export function App() {
                       <input
                         id="rate-cny"
                         type="number"
-                        step="0.1"
+                        step="0.01"
                         disabled={!isViewingOwnWarehouse}
                         className="input mono"
                         value={settingDraft.rateCNY}
-                        onChange={(e) =>
-                          setSettingDraft({ ...settingDraft, rateCNY: Number(e.target.value) || 0 })
-                        }
+                        onChange={(e) => {
+                          if (autoSyncRates) toggleAutoSyncRates(false);
+                          setSettingDraft({ ...settingDraft, rateCNY: Number(e.target.value) || 0 });
+                        }}
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="rate-jpy" className="field-label">
+                        🇯🇵 Yên Nhật (1 JPY)
+                      </label>
+                      <input
+                        id="rate-jpy"
+                        type="number"
+                        step="0.01"
+                        disabled={!isViewingOwnWarehouse}
+                        className="input mono"
+                        value={settingDraft.rateJPY}
+                        onChange={(e) => {
+                          if (autoSyncRates) toggleAutoSyncRates(false);
+                          setSettingDraft({ ...settingDraft, rateJPY: Number(e.target.value) || 0 });
+                        }}
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="rate-usd" className="field-label">
+                        🇺🇸 Đô Mỹ (1 USD)
+                      </label>
+                      <input
+                        id="rate-usd"
+                        type="number"
+                        step="0.1"
+                        disabled={!isViewingOwnWarehouse}
+                        className="input mono"
+                        value={settingDraft.rateUSD}
+                        onChange={(e) => {
+                          if (autoSyncRates) toggleAutoSyncRates(false);
+                          setSettingDraft({ ...settingDraft, rateUSD: Number(e.target.value) || 0 });
+                        }}
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="rate-eur" className="field-label">
+                        🇪🇺 Euro (1 EUR)
+                      </label>
+                      <input
+                        id="rate-eur"
+                        type="number"
+                        step="0.1"
+                        disabled={!isViewingOwnWarehouse}
+                        className="input mono"
+                        value={settingDraft.rateEUR}
+                        onChange={(e) => {
+                          if (autoSyncRates) toggleAutoSyncRates(false);
+                          setSettingDraft({ ...settingDraft, rateEUR: Number(e.target.value) || 0 });
+                        }}
                       />
                     </div>
                     <div>
