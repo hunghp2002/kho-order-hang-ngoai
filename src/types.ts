@@ -1,6 +1,8 @@
-export type CurrencyCode = 'CNY' | 'KRW' | 'JPY' | 'USD' | 'THB' | 'EUR' | 'VND';
+export type CurrencyCode = 'TWD' | 'KRW' | 'THB' | 'CNY' | 'JPY' | 'USD' | 'EUR' | 'VND';
 
-export type CountryCode = 'CN' | 'KR' | 'JP' | 'US' | 'TH' | 'EU' | 'VN' | 'OTHER';
+export type CountryCode = 'TW' | 'KR' | 'TH' | 'JP' | 'CN' | 'US' | 'EU' | 'VN' | 'OTHER';
+
+export type PickupStatus = 'need_buy' | 'partial_picked' | 'picked_full' | 'in_vn_stock';
 
 export type OrderSaleTier = 'wholesale' | 'retail' | 'stock_import';
 
@@ -24,20 +26,26 @@ export interface Product {
   sku: string;
   name: string;
   category: string;
+  batchName?: string;
   originCountry: CountryCode;
   unit: string;
   shelfLocation: string;
+  variantBreakdown?: string;
+  pickupStatus?: PickupStatus;
   foreignPrice: number;
   foreignCurrency: CurrencyCode;
   costPrice: number;
   wholesalePrice: number;
   minWholesaleQty: number;
   retailPrice: number;
+  priceNote?: string;
   stockQty: number;
   minStockAlert: number;
   imageUrl: string;
   supplierName: string;
   sourceLink: string;
+  fbLink?: string;
+  nativeKeyword?: string;
   notes: string;
   ownerId: string;
   createdByUid: string;
@@ -131,11 +139,12 @@ export interface WarehouseSetting {
   warehouseName: string;
   warehousePhone: string;
   warehouseAddress: string;
-  rateCNY: number;
+  rateTWD?: number;
   rateKRW: number;
+  rateTHB: number;
+  rateCNY: number;
   rateJPY: number;
   rateUSD: number;
-  rateTHB: number;
   rateEUR: number;
   defaultShippingPerKg: number;
   ownerId: string;
@@ -146,24 +155,80 @@ export interface WarehouseSetting {
 }
 
 export const COUNTRY_LABELS: Record<CountryCode, string> = {
-  CN: 'Trung Quốc (1688/Taobao)',
-  KR: 'Hàn Quốc',
-  JP: 'Nhật Bản',
-  US: 'Mỹ',
-  TH: 'Thái Lan',
-  EU: 'Châu Âu',
-  VN: 'Việt Nam',
-  OTHER: 'Nước khác',
+  TW: '🇹🇼 Đài Loan (Shopee TW / Costco / PX Mart)',
+  KR: '🇰🇷 Hàn Quốc (Coupang / Olive Young)',
+  TH: '🇹🇭 Thái Lan (Shopee TH / Big C)',
+  JP: '🇯🇵 Nhật Bản',
+  CN: '🇨🇳 Trung Quốc (1688 / Taobao)',
+  US: '🇺🇸 Mỹ',
+  EU: '🇪🇺 Châu Âu',
+  VN: '🇻🇳 Việt Nam',
+  OTHER: '🌐 Nước khác',
+};
+
+export const COUNTRY_SHORT_LABELS: Record<CountryCode, string> = {
+  TW: '🇹🇼 Đài Loan',
+  KR: '🇰🇷 Hàn Quốc',
+  TH: '🇹🇭 Thái Lan',
+  JP: '🇯🇵 Nhật Bản',
+  CN: '🇨🇳 Trung Quốc',
+  US: '🇺🇸 Mỹ',
+  EU: '🇪🇺 Châu Âu',
+  VN: '🇻🇳 Việt Nam',
+  OTHER: '🌐 Khác',
+};
+
+export const COUNTRY_DEFAULT_CURRENCY: Record<CountryCode, CurrencyCode> = {
+  TW: 'TWD',
+  KR: 'KRW',
+  TH: 'THB',
+  JP: 'JPY',
+  CN: 'CNY',
+  US: 'USD',
+  EU: 'EUR',
+  VN: 'VND',
+  OTHER: 'USD',
 };
 
 export const CURRENCY_SYMBOLS: Record<CurrencyCode, string> = {
-  CNY: '¥ (CNY)',
-  KRW: '₩ (KRW)',
-  JPY: '¥ (JPY)',
-  USD: '$ (USD)',
-  THB: '฿ (THB)',
-  EUR: '€ (EUR)',
-  VND: '₫ (VND)',
+  TWD: 'NT$ (Đài tệ TWD)',
+  KRW: '₩ (Won Hàn KRW)',
+  THB: '฿ (Baht Thái THB)',
+  CNY: '¥ (Tệ Trung CNY)',
+  JPY: '¥ (Yên Nhật JPY)',
+  USD: '$ (Đô Mỹ USD)',
+  EUR: '€ (Euro EUR)',
+  VND: '₫ (Việt Nam Đồng)',
+};
+
+export const PICKUP_STATUS_META: Record<
+  PickupStatus,
+  { label: string; shortLabel: string; tone: 'warning' | 'info' | 'success' | 'neutral'; next: PickupStatus }
+> = {
+  need_buy: {
+    label: 'Chờ nhặt / Cần mua',
+    shortLabel: 'Chờ mua',
+    tone: 'warning',
+    next: 'partial_picked',
+  },
+  partial_picked: {
+    label: 'Đã gom 1 phần',
+    shortLabel: 'Gom 1 phần',
+    tone: 'info',
+    next: 'picked_full',
+  },
+  picked_full: {
+    label: 'Đã nhặt đủ 👌',
+    shortLabel: 'Đã đủ 👌',
+    tone: 'success',
+    next: 'in_vn_stock',
+  },
+  in_vn_stock: {
+    label: 'Sẵn tại kho VN',
+    shortLabel: 'Sẵn kho VN',
+    tone: 'neutral',
+    next: 'need_buy',
+  },
 };
 
 export const ORDER_STATUS_META: Record<
@@ -172,8 +237,8 @@ export const ORDER_STATUS_META: Record<
 > = {
   pending: { label: 'Chờ cọc / Mới nhận', tone: 'neutral', next: 'ordered' },
   ordered: { label: 'Đã đặt nước ngoài', tone: 'info', next: 'cn_warehouse' },
-  cn_warehouse: { label: 'Về kho nước ngoài', tone: 'info', next: 'shipping' },
-  shipping: { label: 'Đang về Việt Nam', tone: 'warning', next: 'vn_warehouse' },
+  cn_warehouse: { label: 'Đã gom tại Đài/Hàn/Thái', tone: 'info', next: 'shipping' },
+  shipping: { label: 'Đang bay về Việt Nam', tone: 'warning', next: 'vn_warehouse' },
   vn_warehouse: { label: 'Đã về kho VN (Chờ kiểm)', tone: 'warning', next: 'delivered' },
   delivered: { label: 'Đã giao / Hoàn tất', tone: 'success' },
   issue: { label: 'Lệch hàng / Khiếu nại', tone: 'danger' },
@@ -194,7 +259,7 @@ export const MOVEMENT_TYPE_META: Record<
   { label: string; direction: 'in' | 'out' | 'set'; tone: 'success' | 'info' | 'warning' | 'neutral' }
 > = {
   import: { label: 'Nhập kho hàng về', direction: 'in', tone: 'success' },
-  export_wholesale: { label: 'Xuất bán buôn (Giá sỉ)', direction: 'out', tone: 'info' },
+  export_wholesale: { label: 'Xuất giá giao / Bán sỉ', direction: 'out', tone: 'info' },
   export_retail: { label: 'Xuất bán lẻ', direction: 'out', tone: 'warning' },
   adjustment: { label: 'Kiểm kê / Chốt tồn thực tế', direction: 'set', tone: 'neutral' },
 };
@@ -204,7 +269,7 @@ export const CUSTOMER_TIER_META: Record<
   { label: string; tone: 'success' | 'info' | 'neutral' | 'warning' }
 > = {
   wholesale_vip: { label: 'Đại lý Sỉ VIP', tone: 'success' },
-  wholesale: { label: 'Khách lấy buôn / Sỉ', tone: 'info' },
+  wholesale: { label: 'Khách sỉ (Giá giao)', tone: 'info' },
   retail: { label: 'Khách mua lẻ', tone: 'neutral' },
-  supplier: { label: 'Xưởng / Nguồn hàng ngoại', tone: 'warning' },
+  supplier: { label: 'Điểm mua / Xưởng ngoại', tone: 'warning' },
 };

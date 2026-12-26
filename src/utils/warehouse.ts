@@ -7,8 +7,9 @@ import type {
   MOVEMENT_TYPE_META,
 } from '../types';
 import {
-  COUNTRY_LABELS,
+  COUNTRY_SHORT_LABELS,
   ORDER_STATUS_META,
+  PICKUP_STATUS_META,
   RECONCILE_STATUS_META,
   MOVEMENT_TYPE_META as MOVEMENT_META,
 } from '../types';
@@ -17,16 +18,17 @@ export const DEFAULT_WAREHOUSE_SETTING: Omit<
   WarehouseSetting,
   'id' | 'ownerId' | 'ownerEmail' | 'invitedEmails' | 'memberIds' | 'updatedAt'
 > = {
-  warehouseName: 'Kho Buôn Hàng Ngoại Quốc Tế',
+  warehouseName: 'Kho Hàng Ngoại Đài • Hàn • Thái',
   warehousePhone: '0901 234 567',
   warehouseAddress: 'Kho Tổng Hà Nội / TP.HCM',
-  rateCNY: 3620,
+  rateTWD: 815,
   rateKRW: 19.2,
+  rateTHB: 765,
+  rateCNY: 3620,
   rateJPY: 172,
   rateUSD: 25600,
-  rateTHB: 765,
   rateEUR: 27900,
-  defaultShippingPerKg: 32000,
+  defaultShippingPerKg: 150000,
 };
 
 export function getRateForCurrency(
@@ -35,16 +37,18 @@ export function getRateForCurrency(
 ): number {
   const s = { ...DEFAULT_WAREHOUSE_SETTING, ...(setting || {}) };
   switch (currency) {
-    case 'CNY':
-      return s.rateCNY;
+    case 'TWD':
+      return s.rateTWD || 815;
     case 'KRW':
       return s.rateKRW;
+    case 'THB':
+      return s.rateTHB;
+    case 'CNY':
+      return s.rateCNY;
     case 'JPY':
       return s.rateJPY;
     case 'USD':
       return s.rateUSD;
-    case 'THB':
-      return s.rateTHB;
     case 'EUR':
       return s.rateEUR;
     case 'VND':
@@ -55,6 +59,14 @@ export function getRateForCurrency(
 export function formatVnd(amount: number): string {
   const safe = Number.isFinite(amount) ? Math.round(amount) : 0;
   return new Intl.NumberFormat('vi-VN').format(safe) + ' ₫';
+}
+
+export function formatShortK(amount: number): string {
+  if (!amount || amount <= 0) return 'Chưa rõ giá';
+  if (amount % 1000 === 0) {
+    return `${new Intl.NumberFormat('vi-VN').format(amount / 1000)}k`;
+  }
+  return formatVnd(amount);
 }
 
 export function formatNumber(amount: number): string {
@@ -98,10 +110,6 @@ export function computeLandingUnitCostVnd(params: {
   return Math.round((goodsTotalVnd + shipTotalVnd + feeTotalVnd) / qty);
 }
 
-/**
- * Compress an uploaded / pasted / camera image into a compact WebP or JPEG data URL
- * guaranteed <= 180,000 characters so documents stay well under Firestore's 1 MiB limit.
- */
 export async function compressImageToDataUrl(file: File): Promise<string> {
   if (!file.type.startsWith('image/')) {
     throw new Error('Vui lòng chọn tệp hình ảnh hợp lệ (JPG, PNG, WebP).');
@@ -169,7 +177,6 @@ function downloadCsv(filename: string, headers: string[], rows: Array<Array<stri
     ...rows.map((r) => r.map(escapeCsvCell).join(',')),
   ].join('\r\n');
 
-  // Prepend UTF-8 BOM so Microsoft Excel renders Vietnamese diacritics properly
   const blob = new Blob(['\uFEFF' + csvBody], { type: 'text/csv;charset=utf-8;' });
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
@@ -184,48 +191,44 @@ function downloadCsv(filename: string, headers: string[], rows: Array<Array<stri
 export function exportProductsInventoryCsv(products: Product[]): void {
   const dateTag = new Date().toISOString().slice(0, 10);
   downloadCsv(
-    `Bao_Cao_Ton_Kho_${dateTag}.csv`,
+    `Bao_Cao_Kho_Hang_${dateTag}.csv`,
     [
       'Mã SKU',
+      'Đợt hàng',
       'Tên sản phẩm',
-      'Nhóm hàng',
-      'Xuất xứ',
+      'Phân loại chi tiết',
+      'Trạng thái gom hàng',
+      'Thị trường',
+      'Số lượng',
       'Đơn vị',
-      'Vị trí kệ',
-      'Tồn kho hiện tại',
-      'Cảnh báo tồn tối thiểu',
-      'Trạng thái tồn',
-      'Giá ngoại tệ gốc',
-      'Ngoại tệ',
-      'Giá vốn nhập (VNĐ)',
-      'Giá bán buôn / sỉ (VNĐ)',
-      'SL tối thiểu giá sỉ',
       'Giá bán lẻ (VNĐ)',
-      'Tổng giá trị tồn theo vốn (VNĐ)',
-      'Tổng giá trị theo giá buôn (VNĐ)',
-      'Nhà cung cấp',
-      'Ghi chú',
+      'Giá giao / Sỉ (VNĐ)',
+      'Ghi chú giá gốc',
+      'Giá vốn (VNĐ)',
+      'Địa chỉ / Điểm mua',
+      'Link mua (Shopee / Coupang)',
+      'Link bài đăng Facebook',
+      'Từ khóa bản địa',
+      'Vị trí kệ',
     ],
     products.map((p) => [
       p.sku,
+      p.batchName || 'Kho chung',
       p.name,
-      p.category,
-      COUNTRY_LABELS[p.originCountry] || p.originCountry,
-      p.unit,
-      p.shelfLocation,
+      p.variantBreakdown || '',
+      p.pickupStatus ? PICKUP_STATUS_META[p.pickupStatus]?.label || p.pickupStatus : 'Sẵn kho',
+      COUNTRY_SHORT_LABELS[p.originCountry] || p.originCountry,
       p.stockQty,
-      p.minStockAlert,
-      p.stockQty === 0 ? 'Hết hàng' : p.stockQty <= p.minStockAlert ? 'Sắp hết' : 'Đủ hàng',
-      p.foreignPrice,
-      p.foreignCurrency,
-      p.costPrice,
-      p.wholesalePrice,
-      p.minWholesaleQty,
+      p.unit,
       p.retailPrice,
-      p.stockQty * p.costPrice,
-      p.stockQty * p.wholesalePrice,
+      p.wholesalePrice,
+      p.priceNote || '',
+      p.costPrice,
       p.supplierName,
-      p.notes,
+      p.sourceLink,
+      p.fbLink || '',
+      p.nativeKeyword || '',
+      p.shelfLocation,
     ])
   );
 }
@@ -241,7 +244,7 @@ export function exportOrdersCsv(orders: ForeignOrder[]): void {
       'SĐT',
       'Phân loại giá',
       'Tên hàng order',
-      'Phân loại màu/size',
+      'Phân loại vị/size',
       'Nước mua',
       'Nguồn/Sàn',
       'Mã vận đơn (Tracking)',
@@ -264,10 +267,10 @@ export function exportOrdersCsv(orders: ForeignOrder[]): void {
       formatDateTime(o.createdAt),
       o.customerName,
       o.customerPhone,
-      o.saleTier === 'wholesale' ? 'Bán buôn' : o.saleTier === 'retail' ? 'Bán lẻ' : 'Nhập ôm kho',
+      o.saleTier === 'wholesale' ? 'Giá giao / Sỉ' : o.saleTier === 'retail' ? 'Bán lẻ' : 'Nhập ôm kho',
       o.productName,
       o.variantNote,
-      COUNTRY_LABELS[o.sourceCountry] || o.sourceCountry,
+      COUNTRY_SHORT_LABELS[o.sourceCountry] || o.sourceCountry,
       o.sourcePlatform,
       o.trackingCode,
       o.quantity,
@@ -451,25 +454,24 @@ export function printInventorySheet(
   <div class="no-print" style="margin-bottom:16px;">
     <button onclick="window.print()" style="padding:8px 16px;background:#0B6B58;color:#fff;border:none;border-radius:6px;cursor:pointer;font-weight:600;">In Báo Cáo Tồn Kho / Lưu PDF</button>
   </div>
-  <h1>BÁO CÁO TỒN KHO & BẢNG GIÁ BUÔN / LẺ — ${escapeHtml(warehouseName)}</h1>
-  <div style="font-size:13px;color:#4B5563;">Địa chỉ: ${escapeHtml(warehouseAddress)} | Thời điểm chốt tồn: ${escapeHtml(formatDateTime(Date.now()))}</div>
+  <h1>BÁO CÁO TỒN KHO & BẢNG GIÁ LẺ / GIÁ GIAO SỈ — ${escapeHtml(warehouseName)}</h1>
+  <div style="font-size:13px;color:#4B5563;">Địa chỉ: ${escapeHtml(warehouseAddress)} | Thời điểm chốt: ${escapeHtml(formatDateTime(Date.now()))}</div>
   <div class="summary">
-    <div>Tổng mã SKU: <strong>${products.length}</strong></div>
-    <div>Tổng đơn vị tồn: <strong>${formatNumber(totalStockUnits)}</strong></div>
-    <div>Tổng vốn tồn kho: <strong>${escapeHtml(formatVnd(totalCostValue))}</strong></div>
-    <div>Giá trị theo giá buôn: <strong>${escapeHtml(formatVnd(totalWholesaleValue))}</strong></div>
+    <div>Tổng mã hàng: <strong>${products.length}</strong></div>
+    <div>Tổng số lượng: <strong>${formatNumber(totalStockUnits)}</strong></div>
+    <div>Tổng vốn ước tính: <strong>${escapeHtml(formatVnd(totalCostValue))}</strong></div>
+    <div>Tổng theo giá giao sỉ: <strong>${escapeHtml(formatVnd(totalWholesaleValue))}</strong></div>
   </div>
   <table>
     <thead>
       <tr>
-        <th>SKU</th>
-        <th>Tên mặt hàng</th>
-        <th>Kệ</th>
-        <th class="num">Tồn kho</th>
-        <th class="num">Giá vốn</th>
-        <th class="num">Giá bán buôn (SL sỉ)</th>
+        <th>Mã</th>
+        <th>Đợt</th>
+        <th>Tên mặt hàng & Phân loại</th>
+        <th>Địa chỉ mua</th>
+        <th class="num">SL</th>
+        <th class="num">Giá giao (Sỉ)</th>
         <th class="num">Giá bán lẻ</th>
-        <th class="num">Thành tiền vốn</th>
       </tr>
     </thead>
     <tbody>
@@ -477,13 +479,12 @@ export function printInventorySheet(
         .map(
           (p) => `<tr>
         <td><strong>${escapeHtml(p.sku)}</strong></td>
-        <td>${escapeHtml(p.name)}</td>
-        <td>${escapeHtml(p.shelfLocation || '—')}</td>
+        <td>${escapeHtml(p.batchName || '—')}</td>
+        <td>${escapeHtml(p.name)}${p.variantBreakdown ? `<br/><small style="color:#475569">${escapeHtml(p.variantBreakdown)}</small>` : ''}</td>
+        <td>${escapeHtml(p.supplierName || '—')}</td>
         <td class="num">${p.stockQty} ${escapeHtml(p.unit)}</td>
-        <td class="num">${escapeHtml(formatVnd(p.costPrice))}</td>
-        <td class="num">${escapeHtml(formatVnd(p.wholesalePrice))} (≥${p.minWholesaleQty})</td>
+        <td class="num">${escapeHtml(formatVnd(p.wholesalePrice))}</td>
         <td class="num">${escapeHtml(formatVnd(p.retailPrice))}</td>
-        <td class="num">${escapeHtml(formatVnd(p.stockQty * p.costPrice))}</td>
       </tr>`
         )
         .join('')}

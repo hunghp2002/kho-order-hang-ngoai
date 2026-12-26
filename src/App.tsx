@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowDownToLine,
@@ -6,6 +6,7 @@ import {
   ArrowUpFromLine,
   Boxes,
   Calculator,
+  Camera,
   CheckCircle2,
   Download,
   Edit3,
@@ -13,16 +14,19 @@ import {
   FileSpreadsheet,
   Globe2,
   Image as ImageIcon,
+  ImagePlus,
   LayoutGrid,
   List,
   LogIn,
   LogOut,
+  MapPin,
   PackageCheck,
   PackagePlus,
   Plus,
   Printer,
   ScanEye,
   Search,
+  ShoppingBag,
   Sparkles,
   Trash2,
   Truck,
@@ -56,25 +60,30 @@ import {
   signOutUser,
 } from './firebase';
 import type {
+  CountryCode,
   CurrencyCode,
   Customer,
   ForeignOrder,
   MovementType,
   OrderStatus,
+  PickupStatus,
   Product,
   ReconcileStatus,
   StockMovement,
   WarehouseSetting,
 } from './types';
 import {
-  COUNTRY_LABELS,
+  COUNTRY_DEFAULT_CURRENCY,
+  COUNTRY_SHORT_LABELS,
   CURRENCY_SYMBOLS,
   CUSTOMER_TIER_META,
   MOVEMENT_TYPE_META,
   ORDER_STATUS_META,
+  PICKUP_STATUS_META,
   RECONCILE_STATUS_META,
 } from './types';
 import {
+  compressImageToDataUrl,
   computeLandingUnitCostVnd,
   DEFAULT_WAREHOUSE_SETTING,
   exportMovementsCsv,
@@ -89,6 +98,8 @@ import {
   printStockVoucher,
 } from './utils/warehouse';
 import { buildSampleDataset } from './data/sampleData';
+import type { ParsedSheetRow } from './utils/sourcing';
+import { suggestNativeKeyword } from './utils/sourcing';
 import {
   CustomerModal,
   type CustomerDraft,
@@ -100,8 +111,10 @@ import {
   StockMovementModal,
 } from './components/EntityModals';
 import { ImageCompareModal } from './components/ImageCompareModal';
+import { LinkFinderModal } from './components/LinkFinderModal';
+import { SheetImportModal } from './components/SheetImportModal';
 
-type ActiveTab = 'overview' | 'orders' | 'inventory' | 'reconcile' | 'movements' | 'partners';
+type ActiveTab = 'inventory' | 'orders' | 'reconcile' | 'movements' | 'overview' | 'partners';
 
 export function App() {
   const [user, setUser] = useState<User | null>(null);
@@ -109,9 +122,10 @@ export function App() {
   const [needsStandaloneSignIn, setNeedsStandaloneSignIn] = useState(isEmbeddedPreview());
   const [notice, setNotice] = useState<{ tone: 'error' | 'success'; text: string } | null>(null);
 
-  const [activeTab, setActiveTab] = useState<ActiveTab>('overview');
+  // Default right to Inventory & Batch Buying Sheet ("Kho & Bảng Hàng Đài/Hàn/Thái") so user immediately sees their modernized warehouse
+  const [activeTab, setActiveTab] = useState<ActiveTab>('inventory');
 
-  // Explicit workspace state (always defaults to user's own UID warehouse, never auto-hijacked)
+  // Explicit workspace state
   const [selectedWarehouseId, setSelectedWarehouseId] = useState<string>('');
   const [ownSetting, setOwnSetting] = useState<WarehouseSetting | null>(null);
   const [joinedWarehouses, setJoinedWarehouses] = useState<WarehouseSetting[]>([]);
@@ -124,28 +138,37 @@ export function App() {
   const [customers, setCustomers] = useState<Customer[]>([]);
 
   // Filters & UI states
+  const [invSearch, setInvSearch] = useState('');
+  const [invCountryFilter, setInvCountryFilter] = useState<'ALL' | CountryCode>('ALL');
+  const [invBatchFilter, setInvBatchFilter] = useState<string>('ALL');
+  const [invQuickFilter, setInvQuickFilter] = useState<
+    'ALL' | 'NO_IMAGE' | 'NO_LINK' | 'NEED_BUY' | 'LOW_STOCK'
+  >('ALL');
+  const [invViewMode, setInvViewMode] = useState<'table' | 'catalog'>('table');
+
   const [orderSearch, setOrderSearch] = useState('');
   const [orderStatusFilter, setOrderStatusFilter] = useState<string>('ALL');
   const [orderTierFilter, setOrderTierFilter] = useState<string>('ALL');
 
-  const [invSearch, setInvSearch] = useState('');
-  const [invStockFilter, setInvStockFilter] = useState<'ALL' | 'LOW' | 'OUT'>('ALL');
-  const [invViewMode, setInvViewMode] = useState<'table' | 'catalog'>('table');
-
   const [reconcileFilter, setReconcileFilter] = useState<'ALL' | ReconcileStatus>('ALL');
   const [movTypeFilter, setMovTypeFilter] = useState<'ALL' | MovementType>('ALL');
 
-  // Quick Landing Cost Calculator on Overview
-  const [calcCurr, setCalcCurr] = useState<CurrencyCode>('CNY');
-  const [calcPrice, setCalcPrice] = useState<number>(85);
-  const [calcQty, setCalcQty] = useState<number>(20);
-  const [calcWeight, setCalcWeight] = useState<number>(12);
-  const [calcFee, setCalcFee] = useState<number>(100000);
+  // Quick Landing Cost Calculator on Overview (defaulting to Taiwan Dollar TWD)
+  const [calcCurr, setCalcCurr] = useState<CurrencyCode>('TWD');
+  const [calcPrice, setCalcPrice] = useState<number>(380);
+  const [calcQty, setCalcQty] = useState<number>(12);
+  const [calcWeight, setCalcWeight] = useState<number>(7.5);
+  const [calcFee, setCalcFee] = useState<number>(0);
+
+  // Hidden quick file input for 1-click inline row photo upload
+  const quickPhotoInputRef = useRef<HTMLInputElement | null>(null);
+  const [quickPhotoTargetId, setQuickPhotoTargetId] = useState<string>('');
 
   // Modals
   const [productModalState, setProductModalState] = useState<{
     open: boolean;
     editing?: Product | null;
+    prefill?: Partial<ProductDraft> | null;
   }>({ open: false });
   const [orderModalState, setOrderModalState] = useState<{
     open: boolean;
@@ -160,6 +183,11 @@ export function App() {
     open: boolean;
     editing?: Customer | null;
   }>({ open: false });
+  const [linkFinderState, setLinkFinderState] = useState<{
+    open: boolean;
+    product?: Product | null;
+  }>({ open: false });
+  const [sheetImportOpen, setSheetImportOpen] = useState(false);
   const [compareOrder, setCompareOrder] = useState<ForeignOrder | null>(null);
   const [lightbox, setLightbox] = useState<{ url: string; title: string } | null>(null);
 
@@ -168,7 +196,6 @@ export function App() {
   const [seeding, setSeeding] = useState(false);
   const [savingSettings, setSavingSettings] = useState(false);
 
-  // Compute effective activeWarehouseId (strictly user.uid unless user explicitly selected an accepted warehouse)
   const activeWarehouseId = useMemo(() => {
     if (!user) return '';
     if (
@@ -186,9 +213,9 @@ export function App() {
   const activeSetting: WarehouseSetting = useMemo(() => {
     if (user && activeWarehouseId !== user.uid) {
       const teamWh = joinedWarehouses.find((w) => w.id === activeWarehouseId);
-      if (teamWh) return teamWh;
+      if (teamWh) return { ...DEFAULT_WAREHOUSE_SETTING, ...teamWh };
     }
-    if (ownSetting) return ownSetting;
+    if (ownSetting) return { ...DEFAULT_WAREHOUSE_SETTING, ...ownSetting };
     return {
       id: user?.uid || 'default',
       ...DEFAULT_WAREHOUSE_SETTING,
@@ -209,11 +236,12 @@ export function App() {
       warehouseName: activeSetting.warehouseName,
       warehousePhone: activeSetting.warehousePhone,
       warehouseAddress: activeSetting.warehouseAddress,
-      rateCNY: activeSetting.rateCNY,
+      rateTWD: activeSetting.rateTWD || 815,
       rateKRW: activeSetting.rateKRW,
+      rateTHB: activeSetting.rateTHB,
+      rateCNY: activeSetting.rateCNY,
       rateJPY: activeSetting.rateJPY,
       rateUSD: activeSetting.rateUSD,
-      rateTHB: activeSetting.rateTHB,
       rateEUR: activeSetting.rateEUR,
       defaultShippingPerKg: activeSetting.defaultShippingPerKg,
     });
@@ -221,7 +249,7 @@ export function App() {
     setMemberIdsDraft(activeSetting.memberIds || (user ? [user.uid] : []));
   }, [activeSetting, user]);
 
-  // 1. Auth state + WarehouseSetting listeners (own doc + joined memberIds + pending invitedEmails)
+  // 1. Auth state + WarehouseSetting listeners
   useEffect(() => {
     let unsubs: Unsubscribe[] = [];
 
@@ -249,7 +277,6 @@ export function App() {
 
       setSelectedWarehouseId((prev) => prev || currentUser.uid);
 
-      // Own warehouseSettings doc
       unsubs.push(
         onSnapshot(
           doc(db, 'warehouseSettings', currentUser.uid),
@@ -267,7 +294,6 @@ export function App() {
         )
       );
 
-      // Accepted team warehouses where currentUser.uid is in memberIds
       unsubs.push(
         onSnapshot(
           query(
@@ -284,7 +310,6 @@ export function App() {
         )
       );
 
-      // Two-party pending invitations where verified email is in invitedEmails
       if (currentUser.email && currentUser.emailVerified) {
         const lowerEmail = currentUser.email.toLowerCase();
         unsubs.push(
@@ -313,7 +338,7 @@ export function App() {
     };
   }, []);
 
-  // 2. Scoped data listeners for the explicitly selected activeWarehouseId
+  // 2. Scoped data listeners for activeWarehouseId
   useEffect(() => {
     if (!user || !activeWarehouseId) {
       setProducts([]);
@@ -375,7 +400,151 @@ export function App() {
     };
   };
 
-  // Two-party invitation acceptance: append ONLY currentUser.uid to memberIds
+  // Batch import rows from Google Sheet (chunked in groups of 8 so both owners and collaborators stay well under Firestore rule call limits)
+  const handleImportSheetRows = async (params: {
+    rows: ParsedSheetRow[];
+    batchName: string;
+    originCountry: CountryCode;
+  }) => {
+    const u = await requireSignedInUser();
+    if (!u) throw new Error('Vui lòng đăng nhập Google để nhập bảng hàng vào kho.');
+
+    const attr = getRecordAttribution(u);
+    const rate = getRateForCurrency(COUNTRY_DEFAULT_CURRENCY[params.originCountry], activeSetting);
+    const chunkSize = 8;
+
+    try {
+      if (attr.ownerId === u.uid && !ownSetting) {
+        await setDoc(doc(db, 'warehouseSettings', u.uid), {
+          ...DEFAULT_WAREHOUSE_SETTING,
+          ownerId: u.uid,
+          ownerEmail: attr.createdByEmail,
+          invitedEmails: [],
+          memberIds: [u.uid],
+          updatedAt: Date.now(),
+        });
+      }
+
+      for (let start = 0; start < params.rows.length; start += chunkSize) {
+        const slice = params.rows.slice(start, start + chunkSize);
+        const batch = writeBatch(db);
+        const now = Date.now();
+
+        slice.forEach((item, offset) => {
+          const idx = start + offset;
+          const docId = `${item.sku.toLowerCase().replace(/[^a-z0-9_-]/g, '-')}-${attr.ownerId.slice(0, 6)}`;
+          batch.set(doc(db, 'products', docId), {
+            sku: item.sku,
+            name: item.name,
+            category: item.category,
+            batchName: params.batchName.slice(0, 100),
+            originCountry: params.originCountry,
+            unit: item.unit,
+            shelfLocation: params.batchName.slice(0, 80),
+            variantBreakdown: item.variantBreakdown,
+            pickupStatus: item.pickupStatus,
+            foreignPrice: item.costPrice > 0 ? Math.round(item.costPrice / Math.max(1, rate)) : 0,
+            foreignCurrency: COUNTRY_DEFAULT_CURRENCY[params.originCountry],
+            costPrice: item.costPrice,
+            wholesalePrice: item.wholesalePrice,
+            minWholesaleQty: 5,
+            retailPrice: item.retailPrice,
+            priceNote: item.priceNote,
+            stockQty: item.stockQty,
+            minStockAlert: 2,
+            imageUrl: '',
+            supplierName: item.supplierName,
+            sourceLink: item.sourceLink,
+            fbLink: item.fbLink,
+            nativeKeyword: item.nativeKeyword,
+            notes: item.variantBreakdown
+              ? `Phân loại: ${item.variantBreakdown} | Giá sheet: ${item.priceNote}`
+              : `Giá sheet: ${item.priceNote}`,
+            ...attr,
+            createdAt: now - (params.rows.length - idx) * 10,
+            updatedAt: now,
+          });
+        });
+
+        await batch.commit();
+      }
+
+      setInvBatchFilter(params.batchName);
+      setActiveTab('inventory');
+      setNotice({
+        tone: 'success',
+        text: `Đã nhập thành công ${params.rows.length} mặt hàng vào đợt "${params.batchName}"! Bấm "+ Ảnh" hoặc "Tìm link" trên từng dòng để bổ sung ảnh và link mua Shopee/Coupang.`,
+      });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, 'products');
+    }
+  };
+
+  // Inline quick photo upload for any product row
+  const handleQuickRowPhotoSelected = async (file?: File | null) => {
+    if (!file || !quickPhotoTargetId) return;
+    const u = await requireSignedInUser();
+    if (!u) return;
+    try {
+      const compressed = await compressImageToDataUrl(file);
+      await updateDoc(doc(db, 'products', quickPhotoTargetId), {
+        imageUrl: compressed,
+        updatedAt: Date.now(),
+      });
+      setNotice({ tone: 'success', text: 'Đã cập nhật ảnh sản phẩm vào kho!' });
+    } catch (err) {
+      setNotice({
+        tone: 'error',
+        text: err instanceof Error ? err.message : 'Không thể lưu ảnh.',
+      });
+    } finally {
+      setQuickPhotoTargetId('');
+    }
+  };
+
+  // Save found Shopee/Coupang link & pasted photo from LinkFinderModal
+  const handleSaveFoundLinkToProduct = async (
+    productId: string,
+    updates: {
+      imageUrl: string;
+      sourceLink: string;
+      fbLink: string;
+      supplierName: string;
+      nativeKeyword: string;
+    }
+  ) => {
+    const u = await requireSignedInUser();
+    if (!u) throw new Error('Vui lòng đăng nhập Google để lưu.');
+    try {
+      await updateDoc(doc(db, 'products', productId), {
+        ...updates,
+        updatedAt: Date.now(),
+      });
+      setNotice({
+        tone: 'success',
+        text: 'Đã lưu ảnh sản phẩm và link mua hàng vào kho!',
+      });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `products/${productId}`);
+    }
+  };
+
+  // 1-click toggle pickup status (Chờ mua -> Gom 1 phần -> Đã đủ 👌 -> Sẵn kho VN)
+  const handleCyclePickupStatus = async (product: Product) => {
+    const u = await requireSignedInUser();
+    if (!u) return;
+    const current: PickupStatus = product.pickupStatus || 'in_vn_stock';
+    const next = PICKUP_STATUS_META[current].next;
+    try {
+      await updateDoc(doc(db, 'products', product.id), {
+        pickupStatus: next,
+        updatedAt: Date.now(),
+      });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `products/${product.id}`);
+    }
+  };
+
   const handleAcceptInvite = async (inviteWh: WarehouseSetting) => {
     const u = await requireSignedInUser();
     if (!u) return;
@@ -388,7 +557,7 @@ export function App() {
       setSelectedWarehouseId(inviteWh.id);
       setNotice({
         tone: 'success',
-        text: `Đã tham gia kho team "${inviteWh.warehouseName}" và chuyển sang không gian làm việc chung!`,
+        text: `Đã tham gia kho team "${inviteWh.warehouseName}"!`,
       });
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `warehouseSettings/${inviteWh.id}`);
@@ -412,7 +581,7 @@ export function App() {
     }
   };
 
-  // Seed realistic sample warehouse data
+  // Seed sample Taiwan/Korea/Thailand dataset (split into 2 small batches for rule call quota safety)
   const handleSeedDemoData = async () => {
     const u = await requireSignedInUser();
     if (!u) return;
@@ -421,10 +590,10 @@ export function App() {
     try {
       const attr = getRecordAttribution(u);
       const dataset = buildSampleDataset(attr.ownerId, attr.createdByUid, attr.createdByEmail);
-      const batch = writeBatch(db);
 
+      const batch1 = writeBatch(db);
       if (attr.ownerId === u.uid && !ownSetting) {
-        batch.set(doc(db, 'warehouseSettings', u.uid), {
+        batch1.set(doc(db, 'warehouseSettings', u.uid), {
           ...DEFAULT_WAREHOUSE_SETTING,
           ownerId: u.uid,
           ownerEmail: attr.createdByEmail,
@@ -433,24 +602,26 @@ export function App() {
           updatedAt: Date.now(),
         });
       }
-
       dataset.products.forEach(({ id, ...data }) => {
-        batch.set(doc(db, 'products', id), data);
-      });
-      dataset.orders.forEach(({ id, ...data }) => {
-        batch.set(doc(db, 'orders', id), data);
-      });
-      dataset.movements.forEach(({ id, ...data }) => {
-        batch.set(doc(db, 'stockMovements', id), data);
+        batch1.set(doc(db, 'products', id), data);
       });
       dataset.customers.forEach(({ id, ...data }) => {
-        batch.set(doc(db, 'customers', id), data);
+        batch1.set(doc(db, 'customers', id), data);
       });
+      await batch1.commit();
 
-      await batch.commit();
+      const batch2 = writeBatch(db);
+      dataset.orders.forEach(({ id, ...data }) => {
+        batch2.set(doc(db, 'orders', id), data);
+      });
+      dataset.movements.forEach(({ id, ...data }) => {
+        batch2.set(doc(db, 'stockMovements', id), data);
+      });
+      await batch2.commit();
+
       setNotice({
         tone: 'success',
-        text: 'Đã nạp bộ dữ liệu mẫu Kho Buôn (Sản phẩm, Đơn order Trung/Hàn/Mỹ, Ảnh đối chiếu và Phiếu xuất nhập kho)!',
+        text: 'Đã nạp dữ liệu mẫu Đài Loan (Bánh dứa Chia Te, Trà TenRen 913), Hàn Quốc (Coupang Torriden) và Thái Lan (Hong Thai)!',
       });
     } catch (err) {
       try {
@@ -563,7 +734,6 @@ export function App() {
     }
   };
 
-  // Import arrived foreign order directly into warehouse stock + create StockMovement
   const importOrderIntoWarehouseStock = async (
     order: ForeignOrder,
     qtyToImport: number,
@@ -584,13 +754,14 @@ export function App() {
     );
 
     let productId = targetProd?.id || '';
-    const productSku = targetProd?.sku || order.productSku || generateCode('SKU');
+    const productSku = targetProd?.sku || order.productSku || generateCode(order.sourceCountry);
     const stockBefore = targetProd ? targetProd.stockQty : 0;
     const stockAfter = stockBefore + qtyToImport;
 
     if (targetProd) {
       batch.update(doc(db, 'products', targetProd.id), {
         stockQty: stockAfter,
+        pickupStatus: 'in_vn_stock',
         costPrice: order.estimatedUnitCostVnd || targetProd.costPrice,
         updatedAt: now,
       });
@@ -605,26 +776,33 @@ export function App() {
         order.saleTier === 'retail' && order.unitSellPriceVnd > 0
           ? order.unitSellPriceVnd
           : Math.round(order.estimatedUnitCostVnd * 1.42);
+      const kw = suggestNativeKeyword(order.productName, order.sourceCountry);
 
       batch.set(newProdRef, {
         sku: productSku,
         name: order.productName,
-        category: 'Hàng order mới về',
+        category: kw.suggestedCategory,
+        batchName: order.trackingCode || 'Hàng Order Mới Về',
         originCountry: order.sourceCountry,
-        unit: 'Cái',
+        unit: 'Hộp/Cái',
         shelfLocation: 'Khu Hàng Mới Về',
+        variantBreakdown: order.variantNote || '',
+        pickupStatus: 'in_vn_stock',
         foreignPrice: order.foreignUnitPrice,
         foreignCurrency: order.foreignCurrency,
         costPrice: order.estimatedUnitCostVnd,
         wholesalePrice: autoWholesale,
-        minWholesaleQty: 10,
+        minWholesaleQty: 5,
         retailPrice: autoRetail,
+        priceNote: '',
         stockQty: stockAfter,
-        minStockAlert: 10,
+        minStockAlert: 3,
         imageUrl: overrideArrivalImage || order.arrivalImage || order.orderImage || '',
         supplierName: order.sourcePlatform || '',
         sourceLink: order.sourceLink || '',
-        notes: `Tự động tạo từ đơn order ${order.orderCode}`,
+        fbLink: '',
+        nativeKeyword: kw.nativeKeyword,
+        notes: `Tự động nhập kho từ đơn ${order.orderCode}`,
         ...attr,
         createdAt: now,
         updatedAt: now,
@@ -643,11 +821,11 @@ export function App() {
       stockAfter,
       unitPriceVnd: order.estimatedUnitCostVnd,
       totalAmountVnd: Math.round(order.estimatedUnitCostVnd * qtyToImport),
-      partnerName: order.sourcePlatform || COUNTRY_LABELS[order.sourceCountry],
+      partnerName: order.sourcePlatform || COUNTRY_SHORT_LABELS[order.sourceCountry],
       partnerPhone: '',
       referenceCode: order.orderCode,
       proofImage: overrideArrivalImage ?? order.arrivalImage ?? '',
-      note: `Nhập kho từ đơn order nước ngoài ${order.orderCode} (${order.trackingCode || 'K.Tracking'})`,
+      note: `Nhập kho từ đơn order ${order.orderCode} (${order.trackingCode || 'K.Tracking'})`,
       ...attr,
       createdAt: now,
     });
@@ -663,11 +841,10 @@ export function App() {
     await batch.commit();
     setNotice({
       tone: 'success',
-      text: `Đã cộng +${qtyToImport} sản phẩm từ đơn ${order.orderCode} vào tồn kho (${productSku}) và ghi sổ nhập kho!`,
+      text: `Đã cộng +${qtyToImport} sản phẩm từ đơn ${order.orderCode} vào tồn kho (${productSku})!`,
     });
   };
 
-  // Save Image Reconciliation
   const handleSaveReconcile = async (
     order: ForeignOrder,
     updates: {
@@ -712,7 +889,6 @@ export function App() {
     }
   };
 
-  // Create Stock Export / Import / Adjustment Movement
   const handleSaveStockMovement = async (draft: MovementDraft) => {
     const u = await requireSignedInUser();
     if (!u) throw new Error('Vui lòng đăng nhập Google để lập phiếu kho.');
@@ -775,7 +951,6 @@ export function App() {
     }
   };
 
-  // CRUD: Customers
   const handleSaveCustomer = async (draft: CustomerDraft, existingId?: string) => {
     const u = await requireSignedInUser();
     if (!u) throw new Error('Vui lòng đăng nhập Google.');
@@ -801,7 +976,6 @@ export function App() {
     }
   };
 
-  // Save Own Warehouse Settings & Team Invitations
   const handleSaveSettingsAndTeam = async (e: React.FormEvent) => {
     e.preventDefault();
     const u = await requireSignedInUser();
@@ -816,7 +990,6 @@ export function App() {
         )
       ).slice(0, 20);
 
-      // Preserve only existing accepted memberIds (never force-inject unaccepted UIDs; always keep owner u.uid)
       const existingAccepted = ownSetting?.memberIds || [u.uid];
       const allowedMembers = Array.from(
         new Set([
@@ -826,14 +999,15 @@ export function App() {
       ).slice(0, 21);
 
       await setDoc(doc(db, 'warehouseSettings', u.uid), {
-        warehouseName: (settingDraft.warehouseName.trim() || 'Kho Buôn Hàng Ngoại').slice(0, 150),
+        warehouseName: (settingDraft.warehouseName.trim() || 'Kho Hàng Ngoại Đài • Hàn • Thái').slice(0, 150),
         warehousePhone: settingDraft.warehousePhone.trim().slice(0, 40),
         warehouseAddress: settingDraft.warehouseAddress.trim().slice(0, 300),
-        rateCNY: Math.max(0.01, Number(settingDraft.rateCNY) || 3620),
+        rateTWD: Math.max(0.01, Number(settingDraft.rateTWD) || 815),
         rateKRW: Math.max(0.01, Number(settingDraft.rateKRW) || 19.2),
+        rateTHB: Math.max(0.01, Number(settingDraft.rateTHB) || 765),
+        rateCNY: Math.max(0.01, Number(settingDraft.rateCNY) || 3620),
         rateJPY: Math.max(0.01, Number(settingDraft.rateJPY) || 172),
         rateUSD: Math.max(0.01, Number(settingDraft.rateUSD) || 25600),
-        rateTHB: Math.max(0.01, Number(settingDraft.rateTHB) || 765),
         rateEUR: Math.max(0.01, Number(settingDraft.rateEUR) || 27900),
         defaultShippingPerKg: Math.max(0, Math.round(Number(settingDraft.defaultShippingPerKg) || 0)),
         ownerId: u.uid,
@@ -847,7 +1021,7 @@ export function App() {
       setMemberIdsDraft(allowedMembers);
       setNotice({
         tone: 'success',
-        text: 'Đã lưu cấu hình tỷ giá kho và danh sách lời mời thành viên Team!',
+        text: 'Đã lưu cấu hình tỷ giá (TWD, KRW, THB...) và danh sách lời mời Team!',
       });
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, `warehouseSettings/${u.uid}`);
@@ -856,13 +1030,22 @@ export function App() {
     }
   };
 
-  // Computed metrics
+  // Computed metrics & batch tabs
   const metrics = useMemo(() => {
     const totalSkus = products.length;
     const totalUnits = products.reduce((s, p) => s + p.stockQty, 0);
     const totalStockCost = products.reduce((s, p) => s + p.stockQty * p.costPrice, 0);
     const totalStockWholesale = products.reduce((s, p) => s + p.stockQty * p.wholesalePrice, 0);
     const lowStockItems = products.filter((p) => p.stockQty <= p.minStockAlert);
+    const missingImageCount = products.filter((p) => !p.imageUrl).length;
+    const missingLinkCount = products.filter((p) => !p.sourceLink).length;
+    const needBuyCount = products.filter(
+      (p) => p.pickupStatus === 'need_buy' || p.pickupStatus === 'partial_picked'
+    ).length;
+
+    const batches = Array.from(
+      new Set(products.map((p) => (p.batchName || '').trim()).filter(Boolean))
+    );
 
     const activeOrders = orders.filter((o) => o.status !== 'delivered');
     const pendingReconcileOrders = orders.filter(
@@ -892,6 +1075,10 @@ export function App() {
       totalStockCost,
       totalStockWholesale,
       lowStockItems,
+      missingImageCount,
+      missingLinkCount,
+      needBuyCount,
+      batches,
       activeOrders,
       pendingReconcileOrders,
       totalOrderReceivable,
@@ -899,6 +1086,33 @@ export function App() {
       incomingByProd,
     };
   }, [products, orders, movements]);
+
+  const filteredProducts = useMemo(() => {
+    const q = invSearch.trim().toLowerCase();
+    return products.filter((p) => {
+      if (invCountryFilter !== 'ALL' && p.originCountry !== invCountryFilter) return false;
+      if (invBatchFilter !== 'ALL' && (p.batchName || '') !== invBatchFilter) return false;
+      if (invQuickFilter === 'NO_IMAGE' && p.imageUrl) return false;
+      if (invQuickFilter === 'NO_LINK' && p.sourceLink) return false;
+      if (
+        invQuickFilter === 'NEED_BUY' &&
+        p.pickupStatus !== 'need_buy' &&
+        p.pickupStatus !== 'partial_picked'
+      )
+        return false;
+      if (invQuickFilter === 'LOW_STOCK' && p.stockQty > p.minStockAlert) return false;
+
+      if (!q) return true;
+      return (
+        p.sku.toLowerCase().includes(q) ||
+        p.name.toLowerCase().includes(q) ||
+        (p.variantBreakdown || '').toLowerCase().includes(q) ||
+        p.supplierName.toLowerCase().includes(q) ||
+        (p.nativeKeyword || '').toLowerCase().includes(q) ||
+        p.category.toLowerCase().includes(q)
+      );
+    });
+  }, [products, invSearch, invCountryFilter, invBatchFilter, invQuickFilter]);
 
   const filteredOrders = useMemo(() => {
     const q = orderSearch.trim().toLowerCase();
@@ -915,21 +1129,6 @@ export function App() {
       );
     });
   }, [orders, orderSearch, orderStatusFilter, orderTierFilter]);
-
-  const filteredProducts = useMemo(() => {
-    const q = invSearch.trim().toLowerCase();
-    return products.filter((p) => {
-      if (invStockFilter === 'OUT' && p.stockQty > 0) return false;
-      if (invStockFilter === 'LOW' && p.stockQty > p.minStockAlert) return false;
-      if (!q) return true;
-      return (
-        p.sku.toLowerCase().includes(q) ||
-        p.name.toLowerCase().includes(q) ||
-        p.category.toLowerCase().includes(q) ||
-        p.shelfLocation.toLowerCase().includes(q)
-      );
-    });
-  }, [products, invSearch, invStockFilter]);
 
   const filteredReconcileOrders = useMemo(() => {
     return orders.filter((o) => {
@@ -952,40 +1151,53 @@ export function App() {
   });
 
   const tabMeta: Record<ActiveTab, { title: string; subtitle: string }> = {
-    overview: {
-      title: `${activeSetting.warehouseName} — Điều Hành Kho Buôn`,
+    inventory: {
+      title: 'Kho Hàng & Bảng Gom Đợt (Đài Loan • Hàn Quốc • Thái Lan)',
       subtitle:
-        'Theo dõi tồn kho, đơn order quốc tế đang về, cảnh báo hàng sắp hết và công cụ tính giá vốn ngoại tệ',
+        'Nâng cấp từ Google Sheet của bạn: Thêm ảnh trực tiếp vào kho, tìm link mua Shopee TW / Coupang / Shopee TH, quản lý phân loại vị/hộp, Giá bán lẻ & Giá giao sỉ',
     },
     orders: {
-      title: 'Nhận Order Hàng Nước Ngoài & Theo Dõi Vận Đơn',
+      title: 'Nhận Order Khách Sỉ / Lẻ & Theo Dõi Chuyến Bay',
       subtitle:
-        'Quản lý đơn khách sỉ, khách lẻ và lô nhập kho đa tiền tệ (Trung, Hàn, Nhật, Mỹ, Thái, Âu)',
-    },
-    inventory: {
-      title: 'Kho Hàng, Quản Lý Số Lượng & Bảng Giá Bán Buôn / Bán Lẻ',
-      subtitle:
-        'Kiểm soát số lượng tồn thực tế, hàng đang về, vị trí kệ kho và biên lợi nhuận giá sỉ / giá lẻ',
+        'Quản lý đơn khách đặt hàng Đài Loan, Hàn Quốc, Thái Lan kèm tiền cọc, công nợ và 1 chạm cộng vào tồn kho',
     },
     reconcile: {
-      title: 'Đối Chiếu Hình Ảnh Mẫu Đặt Hàng & Hàng Thực Tế Về Kho',
+      title: 'Đối Chiếu Hình Ảnh Mẫu Đặt Hàng & Ảnh Kiện Về Kho',
       subtitle:
-        'Tải ảnh khui kiện, dán ảnh Ctrl+V hoặc chụp camera tại kho để kiểm tra mẫu mã & số lượng trước khi nhập tồn',
+        'Tải ảnh khui thùng, dán ảnh Ctrl+V hoặc chụp camera để kiểm tra mẫu mã & số lượng trước khi giao khách',
     },
     movements: {
-      title: 'Xuất Tồn Kho, Nhập Kho & Báo Cáo Thẻ Kho',
+      title: 'Xuất Tồn Kho (Giá Giao Sỉ / Giá Lẻ) & Báo Cáo Excel',
       subtitle:
-        'Lập phiếu xuất bán buôn, xuất bán lẻ, kiểm kê tồn thực tế, in phiếu giao hàng và xuất file Excel CSV',
+        'Lập phiếu xuất giá giao sỉ, xuất bán lẻ, in phiếu giao hàng và xuất file Excel CSV chuẩn tiếng Việt',
+    },
+    overview: {
+      title: `${activeSetting.warehouseName} — Tổng Quan & Tính Giá Ngoại Tệ`,
+      subtitle:
+        'Tổng hợp vốn tồn kho, công cụ quy đổi Đài tệ (TWD) / Won Hàn (KRW) / Baht Thái (THB) và cảnh báo tồn thấp',
     },
     partners: {
-      title: 'Khách Sỉ / Lẻ, Nguồn Hàng & Phân Quyền Team Kho',
+      title: 'Khách Sỉ / Lẻ, Tỷ Giá Đài-Hàn-Thái & Phân Quyền Team',
       subtitle:
-        'Quản lý đại lý lấy buôn, công nợ, bảng tỷ giá mặc định và mời thành viên team cùng vận hành kho',
+        'Quản lý danh bạ khách lấy giá giao sỉ, chỉnh tỷ giá mặc định và mời thành viên team cùng vận hành kho',
     },
   };
 
   return (
     <div className="app-layout">
+      {/* Hidden input for 1-click inline table thumbnail photo upload */}
+      <input
+        ref={quickPhotoInputRef}
+        type="file"
+        accept="image/*"
+        className="sr-only"
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          void handleQuickRowPhotoSelected(f);
+          e.target.value = '';
+        }}
+      />
+
       {/* Sidebar Navigation */}
       <aside className="sidebar" aria-label="Điều hướng phân hệ kho">
         <div className="brand-box">
@@ -994,11 +1206,10 @@ export function App() {
           </div>
           <div>
             <div className="brand-name">KhoOrder Pro</div>
-            <div className="brand-sub">Kho Buôn & Order Quốc Tế</div>
+            <div className="brand-sub">Chuyên Đài • Hàn • Thái</div>
           </div>
         </div>
 
-        {/* Workspace Switcher when user has joined team warehouses */}
         {user && joinedWarehouses.length > 0 && (
           <div style={{ marginBottom: 12 }}>
             <label htmlFor="workspace-switcher" className="field-label">
@@ -1020,16 +1231,28 @@ export function App() {
           </div>
         )}
 
-        <div className="nav-section-label">Nghiệp vụ kho buôn</div>
+        <div className="nav-section-label">Nghiệp vụ kho & gom hàng</div>
         <nav className="nav-list">
           <button
-            id="nav-tab-overview"
+            id="nav-tab-inventory"
             type="button"
-            className={`nav-btn ${activeTab === 'overview' ? 'is-active' : ''}`}
-            onClick={() => setActiveTab('overview')}
+            className={`nav-btn ${activeTab === 'inventory' ? 'is-active' : ''}`}
+            onClick={() => setActiveTab('inventory')}
           >
             <span className="nav-btn-left">
-              <Calculator size={17} /> Tổng quan & Tính giá
+              <Boxes size={17} /> Kho & Bảng Hàng
+            </span>
+            <span className="nav-count">{products.length}</span>
+          </button>
+
+          <button
+            id="nav-tab-find-links"
+            type="button"
+            className="nav-btn"
+            onClick={() => setLinkFinderState({ open: true, product: null })}
+          >
+            <span className="nav-btn-left">
+              <Search size={17} /> Tìm Link Shopee/Coupang
             </span>
           </button>
 
@@ -1040,25 +1263,9 @@ export function App() {
             onClick={() => setActiveTab('orders')}
           >
             <span className="nav-btn-left">
-              <Globe2 size={17} /> Nhận Order Nước Ngoài
+              <Globe2 size={17} /> Đơn Khách Order
             </span>
             <span className="nav-count">{metrics.activeOrders.length}</span>
-          </button>
-
-          <button
-            id="nav-tab-inventory"
-            type="button"
-            className={`nav-btn ${activeTab === 'inventory' ? 'is-active' : ''}`}
-            onClick={() => setActiveTab('inventory')}
-          >
-            <span className="nav-btn-left">
-              <Boxes size={17} /> Kho & Giá Buôn / Lẻ
-            </span>
-            <span
-              className={`nav-count ${metrics.lowStockItems.length > 0 ? 'is-alert' : ''}`}
-            >
-              {products.length}
-            </span>
           </button>
 
           <button
@@ -1068,7 +1275,7 @@ export function App() {
             onClick={() => setActiveTab('reconcile')}
           >
             <span className="nav-btn-left">
-              <ScanEye size={17} /> Đối Chiếu Hình Ảnh
+              <ScanEye size={17} /> Đối Chiếu Ảnh Về
             </span>
             <span
               className={`nav-count ${
@@ -1092,6 +1299,17 @@ export function App() {
           </button>
 
           <button
+            id="nav-tab-overview"
+            type="button"
+            className={`nav-btn ${activeTab === 'overview' ? 'is-active' : ''}`}
+            onClick={() => setActiveTab('overview')}
+          >
+            <span className="nav-btn-left">
+              <Calculator size={17} /> Tổng Quan & Tính Giá
+            </span>
+          </button>
+
+          <button
             id="nav-tab-partners"
             type="button"
             className={`nav-btn ${activeTab === 'partners' ? 'is-active' : ''}`}
@@ -1109,7 +1327,7 @@ export function App() {
         <div className="sidebar-footer">
           <div className="rate-mini-box">
             <div className="rate-mini-title">
-              <span>Tỷ giá kho hôm nay</span>
+              <span>Tỷ giá Đài • Hàn • Thái</span>
               <button
                 type="button"
                 className="btn-ghost-xs"
@@ -1119,10 +1337,10 @@ export function App() {
               </button>
             </div>
             <div className="rate-mini-grid mono">
-              <span>CNY: {formatNumber(activeSetting.rateCNY)}</span>
-              <span>KRW: {formatNumber(activeSetting.rateKRW)}</span>
-              <span>JPY: {formatNumber(activeSetting.rateJPY)}</span>
-              <span>USD: {formatNumber(activeSetting.rateUSD)}</span>
+              <span>🇹🇼 TWD: {formatNumber(activeSetting.rateTWD || 815)}</span>
+              <span>🇰🇷 KRW: {formatNumber(activeSetting.rateKRW)}</span>
+              <span>🇹🇭 THB: {formatNumber(activeSetting.rateTHB)}</span>
+              <span>🇺🇸 USD: {formatNumber(activeSetting.rateUSD)}</span>
             </div>
           </div>
 
@@ -1167,12 +1385,20 @@ export function App() {
 
           <div className="topbar-actions">
             <button
-              id="btn-quick-new-order"
+              id="btn-import-google-sheet"
               type="button"
               className="btn-secondary"
-              onClick={() => setOrderModalState({ open: true, editing: null })}
+              onClick={() => setSheetImportOpen(true)}
             >
-              <Globe2 size={16} /> Nhận đơn order
+              <FileSpreadsheet size={16} /> Nhập Sheet Hàng Đài 26/12
+            </button>
+            <button
+              id="btn-open-link-finder"
+              type="button"
+              className="btn-secondary"
+              onClick={() => setLinkFinderState({ open: true, product: null })}
+            >
+              <Search size={16} /> Tìm link Shopee / Coupang
             </button>
             <button
               id="btn-quick-export-stock"
@@ -1186,7 +1412,7 @@ export function App() {
                 }
               }}
             >
-              <ArrowUpFromLine size={16} /> Xuất tồn kho
+              <ArrowUpFromLine size={16} /> Xuất kho
             </button>
             <button
               id="btn-quick-new-product"
@@ -1200,15 +1426,15 @@ export function App() {
         </header>
 
         <main className="content-wrap">
-          {/* Sign-In & Embedded Preview Guidance */}
           {authReady && !user && (
             <div className="banner banner-auth">
               <div className="banner-text">
                 <LogIn size={18} color="#0B6B58" />
                 <div>
-                  <strong>Chế độ xem trước kho buôn:</strong> Bạn có thể mở thử các biểu mẫu tính giá
-                  ngay bây giờ. Hãy đăng nhập Google để lưu đơn order, tải ảnh đối chiếu và đồng bộ tồn
-                  kho thời gian thực cùng team.
+                  <strong>Chào mừng bạn đến với KhoOrder Pro (Đài Loan • Hàn Quốc • Thái Lan):</strong>{' '}
+                  Bạn có thể mở thử công cụ <strong>Tìm link Shopee / Coupang</strong> hoặc xem trước{' '}
+                  <strong>55 mặt hàng từ Sheet Hàng Đài 26/12</strong> ngay. Hãy đăng nhập Google để lưu
+                  ảnh & đồng bộ kho cùng team!
                 </div>
               </div>
               <div className="header-inline-actions">
@@ -1234,14 +1460,13 @@ export function App() {
             </div>
           )}
 
-          {/* Two-Party Pending Team Invitations */}
           {user &&
             pendingInvites.map((inv) => (
               <div key={inv.id} className="banner banner-auth">
                 <div className="banner-text">
                   <UserCheck size={18} color="#0B6B58" />
                   <div>
-                    <strong>Lời mời tham gia vận hành kho Team:</strong> Chủ kho{' '}
+                    <strong>Lời mời tham gia kho Team:</strong> Chủ kho{' '}
                     <strong>{inv.ownerEmail}</strong> mời bạn cùng quản lý{' '}
                     <strong>{inv.warehouseName}</strong>.
                   </div>
@@ -1265,350 +1490,583 @@ export function App() {
                 {notice.tone === 'error' ? <AlertTriangle size={17} /> : <CheckCircle2 size={17} />}
                 <span>{notice.text}</span>
               </div>
-              <div className="header-inline-actions">
-                {needsStandaloneSignIn && !user && (
-                  <a
-                    href={getStandaloneBrowserUrl()}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="btn-secondary btn-sm"
-                  >
-                    <ExternalLink size={14} /> Open in Browser to Sign In
-                  </a>
-                )}
-                <button
-                  type="button"
-                  className="btn-icon"
-                  onClick={() => setNotice(null)}
-                  aria-label="Đóng thông báo"
-                >
-                  <X size={15} />
-                </button>
-              </div>
-            </div>
-          )}
-
-          {/* Quick Demo Seeder when signed-in warehouse is empty */}
-          {user && products.length === 0 && orders.length === 0 && (
-            <div className="banner banner-auth">
-              <div className="banner-text">
-                <Sparkles size={18} color="#0B6B58" />
-                <div>
-                  <strong>Kho hiện tại đang trống.</strong> Bạn muốn tự thêm mặt hàng đầu tiên hay nạp
-                  nhanh 1 bộ dữ liệu mẫu Kho Buôn (Hàng Quảng Châu 1688, Hàn, Nhật, Mỹ kèm ảnh đối chiếu)
-                  để trải nghiệm ngay toàn bộ tính năng?
-                </div>
-              </div>
               <button
-                id="btn-seed-demo"
                 type="button"
-                className="btn-primary btn-sm"
-                disabled={seeding}
-                onClick={() => void handleSeedDemoData()}
+                className="btn-icon"
+                onClick={() => setNotice(null)}
+                aria-label="Đóng thông báo"
               >
-                <Sparkles size={14} />
-                {seeding ? 'Đang khởi tạo...' : 'Nạp dữ liệu mẫu kho buôn'}
+                <X size={15} />
               </button>
             </div>
           )}
 
-          {/* ==================== TAB 1: OVERVIEW ==================== */}
-          {activeTab === 'overview' && (
-            <>
-              <section className="kpi-grid" aria-label="Chỉ số vận hành kho">
-                <div className="kpi-card">
-                  <div className="kpi-top">
-                    <span>Tổng vốn tồn kho thực tế</span>
-                    <Boxes size={16} />
+          {/* Direct 1-click Sync Banner for the user's real Google Sheet "Hàng Đài 26/12" */}
+          {user && !metrics.batches.includes('Hàng Đài 26/12') && (
+            <div className="banner banner-auth">
+              <div className="banner-text">
+                <FileSpreadsheet size={19} color="#0B6B58" />
+                <div>
+                  <strong>Đồng bộ ngay bảng tính "Hàng Đài 26/12" của bạn:</strong> Hệ thống đã đọc sẵn
+                  toàn bộ <strong>55 mặt hàng thực tế</strong> từ Google Sheet của bạn (Quất mứt, Chiate
+                  dứa, Trà 913 Tenren, Mochi PX Mart, Lạp xưởng Cầu Đen... kèm Giá lẻ - Giá giao sỉ, Địa
+                  chỉ mua, Link FB & Link Shopee TW).
+                </div>
+              </div>
+              <div className="header-inline-actions">
+                <button
+                  id="btn-open-hang-dai-import"
+                  type="button"
+                  className="btn-primary btn-sm"
+                  onClick={() => setSheetImportOpen(true)}
+                >
+                  <Sparkles size={14} /> Xem & Nhập 55 mặt hàng Hàng Đài 26/12
+                </button>
+                {products.length === 0 && (
+                  <button
+                    id="btn-seed-demo"
+                    type="button"
+                    className="btn-secondary btn-sm"
+                    disabled={seeding}
+                    onClick={() => void handleSeedDemoData()}
+                  >
+                    {seeding ? 'Đang nạp...' : 'Nạp thêm mẫu Hàn & Thái có ảnh'}
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* ==================== TAB 1: MODERNIZED INVENTORY & BATCH SHEET ==================== */}
+          {activeTab === 'inventory' && (
+            <section className="panel">
+              <div className="panel-header">
+                <div>
+                  <h2 className="panel-title">
+                    Bảng Quản Lý Kho Hàng, Thêm Ảnh Nhanh & Tìm Link Mua (Shopee • Coupang)
+                  </h2>
+                  <p className="panel-subtitle">
+                    Bấm ô <strong>+ Thêm ảnh</strong> để tải ảnh lên ngay, bấm trạng thái gom để đánh dấu{' '}
+                    <strong>Đã đủ 👌</strong>, hoặc bấm <strong>Tìm link mua</strong> để lấy link Shopee TW / Coupang / Shopee TH
+                  </p>
+                </div>
+                <div className="header-inline-actions">
+                  <button
+                    type="button"
+                    className="btn-secondary btn-sm"
+                    onClick={() => setSheetImportOpen(true)}
+                  >
+                    <FileSpreadsheet size={14} /> Nhập từ Google Sheet
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-secondary btn-sm"
+                    onClick={() =>
+                      printInventorySheet(
+                        filteredProducts,
+                        activeSetting.warehouseName,
+                        activeSetting.warehouseAddress
+                      )
+                    }
+                    disabled={filteredProducts.length === 0}
+                  >
+                    <Printer size={14} /> In Bảng Báo Giá
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-secondary btn-sm"
+                    onClick={() => exportProductsInventoryCsv(filteredProducts)}
+                    disabled={filteredProducts.length === 0}
+                  >
+                    <Download size={14} /> Xuất Excel Tồn Kho
+                  </button>
+                </div>
+              </div>
+
+              {/* Market & Batch Filter Strip */}
+              <div className="toolbar">
+                <div className="toolbar-group">
+                  <div className="search-box">
+                    <Search size={15} />
+                    <input
+                      id="search-inventory"
+                      className="input-sm"
+                      placeholder="Tìm tên SP, mã, vị/phân loại, Costco, PX Mart, từ khóa Trung/Hàn..."
+                      value={invSearch}
+                      onChange={(e) => setInvSearch(e.target.value)}
+                    />
                   </div>
-                  <div className="kpi-value mono">{formatVnd(metrics.totalStockCost)}</div>
-                  <div className="kpi-foot">
-                    {metrics.totalSkus} mã SKU • {formatNumber(metrics.totalUnits)} đơn vị hàng
+
+                  <div className="status-chip-group">
+                    {(
+                      [
+                        { code: 'ALL', label: `Tất cả (${products.length})` },
+                        { code: 'TW', label: '🇹🇼 Đài Loan' },
+                        { code: 'KR', label: '🇰🇷 Hàn Quốc' },
+                        { code: 'TH', label: '🇹🇭 Thái Lan' },
+                      ] as const
+                    ).map((m) => (
+                      <button
+                        key={m.code}
+                        type="button"
+                        className={`choice-chip tone-info ${
+                          invCountryFilter === m.code ? 'is-selected' : ''
+                        }`}
+                        onClick={() => setInvCountryFilter(m.code)}
+                      >
+                        {m.label}
+                      </button>
+                    ))}
                   </div>
                 </div>
 
-                <div className="kpi-card">
-                  <div className="kpi-top">
-                    <span>Giá trị kho theo Giá Bán Buôn</span>
-                    <ArrowUpFromLine size={16} />
-                  </div>
-                  <div className="kpi-value mono text-success">
-                    {formatVnd(metrics.totalStockWholesale)}
-                  </div>
-                  <div className="kpi-foot">
-                    Doanh thu phiếu xuất đã lập: {formatVnd(metrics.totalExportRevenue)}
-                  </div>
+                <div className="header-inline-actions">
+                  <select
+                    aria-label="Lọc theo đợt gom hàng"
+                    className="input-sm"
+                    style={{ width: 'auto' }}
+                    value={invBatchFilter}
+                    onChange={(e) => setInvBatchFilter(e.target.value)}
+                  >
+                    <option value="ALL">Mọi đợt hàng / Chuyến bay</option>
+                    {metrics.batches.map((b) => (
+                      <option key={b} value={b}>
+                        Đợt: {b}
+                      </option>
+                    ))}
+                  </select>
+
+                  <button
+                    type="button"
+                    className={`btn-secondary btn-sm ${invViewMode === 'table' ? 'text-success' : ''}`}
+                    onClick={() => setInvViewMode('table')}
+                  >
+                    <List size={14} /> Bảng kho
+                  </button>
+                  <button
+                    type="button"
+                    className={`btn-secondary btn-sm ${invViewMode === 'catalog' ? 'text-success' : ''}`}
+                    onClick={() => setInvViewMode('catalog')}
+                  >
+                    <LayoutGrid size={14} /> Thẻ ảnh
+                  </button>
                 </div>
+              </div>
 
-                <div className="kpi-card">
-                  <div className="kpi-top">
-                    <span>Đơn order nước ngoài đang xử lý</span>
-                    <Globe2 size={16} />
-                  </div>
-                  <div className="kpi-value mono">{metrics.activeOrders.length} đơn</div>
-                  <div className="kpi-foot">
-                    Còn phải thu khách: <strong>{formatVnd(metrics.totalOrderReceivable)}</strong>
-                  </div>
+              {/* Actionable Completeness Sub-Filter (Missing Image / Missing Buy Link / Pending Pickup) */}
+              <div className="toolbar-sub">
+                <div className="status-chip-group">
+                  <button
+                    type="button"
+                    className={`choice-chip tone-neutral ${invQuickFilter === 'ALL' ? 'is-selected' : ''}`}
+                    onClick={() => setInvQuickFilter('ALL')}
+                  >
+                    Tất cả dòng ({filteredProducts.length})
+                  </button>
+                  <button
+                    type="button"
+                    className={`choice-chip tone-warning ${
+                      invQuickFilter === 'NO_IMAGE' ? 'is-selected' : ''
+                    }`}
+                    onClick={() => setInvQuickFilter('NO_IMAGE')}
+                  >
+                    <Camera size={13} /> Chưa có ảnh ({metrics.missingImageCount})
+                  </button>
+                  <button
+                    type="button"
+                    className={`choice-chip tone-warning ${
+                      invQuickFilter === 'NO_LINK' ? 'is-selected' : ''
+                    }`}
+                    onClick={() => setInvQuickFilter('NO_LINK')}
+                  >
+                    <ShoppingBag size={13} /> Chưa có link Shopee/Coupang ({metrics.missingLinkCount})
+                  </button>
+                  <button
+                    type="button"
+                    className={`choice-chip tone-info ${
+                      invQuickFilter === 'NEED_BUY' ? 'is-selected' : ''
+                    }`}
+                    onClick={() => setInvQuickFilter('NEED_BUY')}
+                  >
+                    Chờ nhặt mua ({metrics.needBuyCount})
+                  </button>
+                  <button
+                    type="button"
+                    className={`choice-chip tone-danger ${
+                      invQuickFilter === 'LOW_STOCK' ? 'is-selected' : ''
+                    }`}
+                    onClick={() => setInvQuickFilter('LOW_STOCK')}
+                  >
+                    Sắp hết tồn ({metrics.lowStockItems.length})
+                  </button>
                 </div>
+              </div>
 
-                <div className="kpi-card">
-                  <div className="kpi-top">
-                    <span>Cần đối chiếu ảnh / Sắp hết tồn</span>
-                    <AlertTriangle size={16} />
-                  </div>
-                  <div className="kpi-value mono text-warning">
-                    {metrics.pendingReconcileOrders.length} kiện / {metrics.lowStockItems.length} mã
-                  </div>
-                  <div className="kpi-foot">
-                    Bấm sang Đối Chiếu Hình Ảnh hoặc Kho Hàng để xử lý
-                  </div>
-                </div>
-              </section>
-
-              <div className="two-col-grid">
-                <section className="panel">
-                  <div className="panel-header">
-                    <div>
-                      <h2 className="panel-title">
-                        Công Cụ Tính Nhanh Giá Vốn Order Về Tay & Báo Giá Sỉ / Lẻ
-                      </h2>
-                      <p className="panel-subtitle">
-                        Tính tức thì giá nhập ngoại tệ + cước cân nặng để báo giá khách buôn / khách lẻ
-                      </p>
-                    </div>
-                  </div>
-                  <div className="panel-body" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-                    <div className="form-grid-3">
-                      <div>
-                        <label htmlFor="calc-curr" className="field-label">
-                          Ngoại tệ
-                        </label>
-                        <select
-                          id="calc-curr"
-                          className="input"
-                          value={calcCurr}
-                          onChange={(e) => setCalcCurr(e.target.value as CurrencyCode)}
-                        >
-                          {(Object.keys(CURRENCY_SYMBOLS) as CurrencyCode[]).map((c) => (
-                            <option key={c} value={c}>
-                              {CURRENCY_SYMBOLS[c]} (Tỷ giá: {getRateForCurrency(c, activeSetting)})
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                      <div>
-                        <label htmlFor="calc-price" className="field-label">
-                          Giá web / xưởng (1 SP)
-                        </label>
-                        <input
-                          id="calc-price"
-                          type="number"
-                          min={0}
-                          step="0.01"
-                          className="input mono"
-                          value={calcPrice}
-                          onChange={(e) => setCalcPrice(Number(e.target.value) || 0)}
-                        />
-                      </div>
-                      <div>
-                        <label htmlFor="calc-qty" className="field-label">
-                          Số lượng đặt
-                        </label>
-                        <input
-                          id="calc-qty"
-                          type="number"
-                          min={1}
-                          className="input mono"
-                          value={calcQty}
-                          onChange={(e) => setCalcQty(Math.max(1, Number(e.target.value) || 1))}
-                        />
-                      </div>
-                    </div>
-
-                    <div className="form-grid-2">
-                      <div>
-                        <label htmlFor="calc-weight" className="field-label">
-                          Tổng cân nặng lô hàng (kg) × {formatVnd(activeSetting.defaultShippingPerKg)}/kg
-                        </label>
-                        <input
-                          id="calc-weight"
-                          type="number"
-                          min={0}
-                          step="0.1"
-                          className="input mono"
-                          value={calcWeight}
-                          onChange={(e) => setCalcWeight(Number(e.target.value) || 0)}
-                        />
-                      </div>
-                      <div>
-                        <label htmlFor="calc-fee" className="field-label">
-                          Phí ship nội địa ngoại / phí kiểm đếm (VNĐ)
-                        </label>
-                        <input
-                          id="calc-fee"
-                          type="number"
-                          min={0}
-                          className="input mono"
-                          value={calcFee}
-                          onChange={(e) => setCalcFee(Number(e.target.value) || 0)}
-                        />
-                      </div>
-                    </div>
-
-                    <div className="calc-summary-strip">
-                      <div>
-                        <div className="field-label">Giá vốn về kho / 1 SP</div>
-                        <div className="mono" style={{ fontSize: 17, fontWeight: 700 }}>
-                          {formatVnd(quickCalcUnitCost)}
-                        </div>
-                      </div>
-                      <div>
-                        <div className="field-label">Gợi ý Giá Bán Buôn (+18%)</div>
-                        <div className="mono text-success" style={{ fontSize: 17, fontWeight: 700 }}>
-                          {formatVnd(Math.round(quickCalcUnitCost * 1.18))}
-                        </div>
-                      </div>
-                      <div>
-                        <div className="field-label">Gợi ý Giá Bán Lẻ (+42%)</div>
-                        <div className="mono" style={{ fontSize: 17, fontWeight: 700 }}>
-                          {formatVnd(Math.round(quickCalcUnitCost * 1.42))}
-                        </div>
-                      </div>
-                    </div>
-
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
-                      <span className="cell-sub">
-                        Tổng vốn cả lô ({calcQty} SP):{' '}
-                        <strong className="mono">{formatVnd(quickCalcUnitCost * calcQty)}</strong>
-                      </span>
-                      <div className="header-inline-actions">
-                        <button
-                          type="button"
-                          className="btn-secondary btn-sm"
-                          onClick={() => exportProductsInventoryCsv(products)}
-                          disabled={products.length === 0}
-                        >
-                          <FileSpreadsheet size={14} /> Xuất Excel Tồn Kho
-                        </button>
-                        <button
-                          type="button"
-                          className="btn-primary btn-sm"
-                          onClick={() => setOrderModalState({ open: true, editing: null })}
-                        >
-                          Lên đơn order từ báo giá này <ArrowRight size={14} />
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-                </section>
-
-                <section className="panel">
-                  <div className="panel-header">
-                    <div>
-                      <h2 className="panel-title">Cảnh Báo Tồn Kho Thấp & Kiện Chờ Kiểm</h2>
-                      <p className="panel-subtitle">
-                        Các mặt hàng chạm ngưỡng cảnh báo cần gom nhập bù sớm
-                      </p>
-                    </div>
+              {filteredProducts.length === 0 ? (
+                <div className="empty-state">
+                  <Boxes size={30} />
+                  <h3>Chưa có mặt hàng nào khớp bộ lọc</h3>
+                  <p>
+                    Bấm <strong>"Nhập Sheet Hàng Đài 26/12"</strong> để đưa ngay 55 mặt hàng từ Google
+                    Trang tính của bạn vào kho, hoặc thêm mặt hàng Đài / Hàn / Thái mới.
+                  </p>
+                  <div className="header-inline-actions">
                     <button
                       type="button"
-                      className="btn-ghost-xs"
-                      onClick={() => {
-                        setInvStockFilter('LOW');
-                        setActiveTab('inventory');
-                      }}
+                      className="btn-primary btn-sm"
+                      onClick={() => setSheetImportOpen(true)}
                     >
-                      Xem tất cả
+                      <FileSpreadsheet size={15} /> Nhập 55 mã Hàng Đài 26/12
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-secondary btn-sm"
+                      onClick={() => setProductModalState({ open: true, editing: null })}
+                    >
+                      <Plus size={15} /> Thêm mặt hàng mới
                     </button>
                   </div>
+                </div>
+              ) : invViewMode === 'table' ? (
+                <div className="table-scroll">
+                  <table className="data-table">
+                    <thead>
+                      <tr>
+                        <th>Ảnh & Tên sản phẩm</th>
+                        <th>Số lượng & Phân loại vị/hộp</th>
+                        <th className="num">Giá Bán Lẻ</th>
+                        <th className="num">Giá Giao (Sỉ)</th>
+                        <th>Địa chỉ mua & Link Shopee / Coupang / FB</th>
+                        <th className="num">Thao tác nhanh</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {filteredProducts.map((p) => {
+                        const incoming = metrics.incomingByProd.get(p.id) || 0;
+                        const pStatus: PickupStatus = p.pickupStatus || 'in_vn_stock';
+                        const pMeta = PICKUP_STATUS_META[pStatus];
+                        const mapUrl = p.supplierName
+                          ? `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(
+                              `${p.supplierName} ${p.originCountry === 'TW' ? 'Taiwan' : p.originCountry === 'KR' ? 'Korea' : ''}`
+                            )}`
+                          : '';
 
-                  {metrics.lowStockItems.length === 0 &&
-                  metrics.pendingReconcileOrders.length === 0 ? (
-                    <div className="empty-state">
-                      <CheckCircle2 size={28} color="#116438" />
-                      <h3>Kho vận hành ổn định</h3>
-                      <p>
-                        Chưa có mặt hàng nào dưới định mức tồn tối thiểu hoặc kiện hàng lệch đối chiếu.
-                      </p>
-                    </div>
-                  ) : (
-                    <div className="table-scroll">
-                      <table className="data-table">
-                        <thead>
-                          <tr>
-                            <th>Mặt hàng / Vận đơn</th>
-                            <th>Tình trạng</th>
-                            <th className="num">Thao tác</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {metrics.pendingReconcileOrders.slice(0, 3).map((o) => (
-                            <tr key={o.id}>
-                              <td>
-                                <div className="cell-title">
-                                  [{o.orderCode}] {o.productName}
+                        return (
+                          <tr key={p.id}>
+                            <td>
+                              <div className="cell-product">
+                                {p.imageUrl ? (
+                                  <img
+                                    src={p.imageUrl}
+                                    alt={p.name}
+                                    className="row-thumb"
+                                    onClick={() =>
+                                      setLightbox({ url: p.imageUrl, title: `[${p.sku}] ${p.name}` })
+                                    }
+                                  />
+                                ) : (
+                                  <button
+                                    type="button"
+                                    className="row-thumb-empty"
+                                    title="Bấm để chọn ảnh tải lên ngay (hoặc mở Tìm link để Ctrl+V dán ảnh)"
+                                    onClick={() => {
+                                      setQuickPhotoTargetId(p.id);
+                                      quickPhotoInputRef.current?.click();
+                                    }}
+                                  >
+                                    <ImagePlus size={16} />
+                                    <span>+ Ảnh</span>
+                                  </button>
+                                )}
+                                <div>
+                                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                                    <span className="mono" style={{ fontSize: 11.5, fontWeight: 700, color: '#0B6B58' }}>
+                                      {p.sku}
+                                    </span>
+                                    <span className="badge badge-neutral" style={{ fontSize: 10.5, padding: '1px 6px' }}>
+                                      {COUNTRY_SHORT_LABELS[p.originCountry]}
+                                    </span>
+                                    {p.batchName && (
+                                      <span className="cell-sub" style={{ margin: 0 }}>
+                                        • {p.batchName}
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div className="cell-title">{p.name}</div>
+                                  {p.nativeKeyword && p.nativeKeyword !== p.name && (
+                                    <div className="cell-sub">{p.nativeKeyword}</div>
+                                  )}
                                 </div>
-                                <div className="cell-sub">
-                                  Khách: {o.customerName} • SL đặt: {o.quantity}
-                                </div>
-                              </td>
-                              <td>
-                                <span
-                                  className={`badge badge-${
-                                    RECONCILE_STATUS_META[o.reconcileStatus].tone
-                                  }`}
-                                >
-                                  {RECONCILE_STATUS_META[o.reconcileStatus].label}
-                                </span>
-                              </td>
-                              <td className="num">
+                              </div>
+                            </td>
+
+                            <td>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
+                                <strong className="mono" style={{ fontSize: 14 }}>
+                                  {p.stockQty} {p.unit}
+                                </strong>
                                 <button
                                   type="button"
-                                  className="btn-secondary btn-sm"
-                                  onClick={() => setCompareOrder(o)}
+                                  className={`badge badge-btn badge-${pMeta.tone}`}
+                                  title="Bấm để đổi trạng thái: Chờ mua → Gom 1 phần → Đã đủ 👌 → Sẵn kho VN"
+                                  onClick={() => void handleCyclePickupStatus(p)}
                                 >
-                                  <ScanEye size={13} /> Đối chiếu
+                                  {pMeta.shortLabel}
                                 </button>
-                              </td>
-                            </tr>
-                          ))}
-                          {metrics.lowStockItems.slice(0, 4).map((p) => (
-                            <tr key={p.id}>
-                              <td>
-                                <div className="cell-title">
-                                  [{p.sku}] {p.name}
+                              </div>
+                              {p.variantBreakdown && (
+                                <div className="cell-sub" style={{ color: '#11191F', fontWeight: 500 }}>
+                                  {p.variantBreakdown}
                                 </div>
-                                <div className="cell-sub">Vị trí: {p.shelfLocation || '—'}</div>
-                              </td>
-                              <td>
-                                <span className="badge badge-danger">
-                                  Tồn {p.stockQty} / Định mức {p.minStockAlert}
-                                </span>
-                              </td>
-                              <td className="num">
+                              )}
+                              {incoming > 0 && (
+                                <div className="cell-sub text-success">+{incoming} đang bay về</div>
+                              )}
+                            </td>
+
+                            <td className="num mono">
+                              <div style={{ fontWeight: 700 }}>
+                                {p.retailPrice > 0 ? formatVnd(p.retailPrice) : 'Chưa rõ'}
+                              </div>
+                              {p.priceNote && <div className="cell-sub">{p.priceNote}</div>}
+                            </td>
+
+                            <td className="num mono">
+                              <div style={{ fontWeight: 700, color: '#0B6B58' }}>
+                                {p.wholesalePrice > 0 ? formatVnd(p.wholesalePrice) : '—'}
+                              </div>
+                              <div className="cell-sub">Sỉ ≥ {p.minWholesaleQty}</div>
+                            </td>
+
+                            <td>
+                              {p.supplierName ? (
+                                <div className="cell-title" style={{ maxWidth: 260, fontSize: 12.5 }}>
+                                  <a
+                                    href={mapUrl}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    style={{ color: 'inherit', textDecoration: 'none' }}
+                                    title="Mở địa chỉ trên Google Maps"
+                                  >
+                                    <MapPin size={12} style={{ verticalAlign: 'middle', marginRight: 3, color: '#0B6B58' }} />
+                                    {p.supplierName}
+                                  </a>
+                                </div>
+                              ) : (
+                                <div className="cell-sub">Chưa ghi điểm mua</div>
+                              )}
+
+                              <div className="link-pill-row">
+                                {p.sourceLink ? (
+                                  <a
+                                    href={p.sourceLink}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="link-pill is-buy"
+                                  >
+                                    <ShoppingBag size={11} />
+                                    {/coupang/i.test(p.sourceLink)
+                                      ? 'Link Coupang'
+                                      : /oliveyoung/i.test(p.sourceLink)
+                                      ? 'Link OliveYoung'
+                                      : 'Link Shopee'}
+                                    <ExternalLink size={10} />
+                                  </a>
+                                ) : null}
+
+                                <button
+                                  type="button"
+                                  className={`link-pill ${p.sourceLink ? '' : 'is-find'}`}
+                                  onClick={() => setLinkFinderState({ open: true, product: p })}
+                                >
+                                  <Search size={11} />
+                                  {p.sourceLink ? 'Đổi link / Ảnh' : 'Tìm link & Ảnh'}
+                                </button>
+
+                                {p.fbLink && (
+                                  <a
+                                    href={p.fbLink}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="link-pill is-fb"
+                                    title="Mở bài đăng Facebook gom hàng của bạn"
+                                  >
+                                    Bài FB <ExternalLink size={10} />
+                                  </a>
+                                )}
+                              </div>
+                            </td>
+
+                            <td className="num">
+                              <div className="row-actions">
                                 <button
                                   type="button"
                                   className="btn-secondary btn-sm"
+                                  title="Xuất giá giao sỉ"
                                   onClick={() =>
                                     setMovementModalState({
                                       open: true,
-                                      defaultType: 'import',
+                                      defaultType: 'export_wholesale',
                                       defaultProductId: p.id,
                                     })
                                   }
                                 >
-                                  <ArrowDownToLine size={13} /> Nhập bù
+                                  Xuất sỉ
                                 </button>
-                              </td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  )}
-                </section>
-              </div>
-            </>
+                                <button
+                                  type="button"
+                                  className="btn-secondary btn-sm"
+                                  title="Xuất bán lẻ"
+                                  onClick={() =>
+                                    setMovementModalState({
+                                      open: true,
+                                      defaultType: 'export_retail',
+                                      defaultProductId: p.id,
+                                    })
+                                  }
+                                >
+                                  Xuất lẻ
+                                </button>
+                                <button
+                                  type="button"
+                                  className="btn-icon"
+                                  title="Sửa chi tiết"
+                                  onClick={() => setProductModalState({ open: true, editing: p })}
+                                >
+                                  <Edit3 size={15} />
+                                </button>
+                                <button
+                                  type="button"
+                                  className="btn-icon text-danger"
+                                  title="Xóa"
+                                  onClick={() =>
+                                    void handleDeleteDoc('products', p.id, `mặt hàng ${p.sku}`)
+                                  }
+                                >
+                                  <Trash2 size={15} />
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              ) : (
+                <div className="catalog-grid">
+                  {filteredProducts.map((p) => {
+                    const pStatus: PickupStatus = p.pickupStatus || 'in_vn_stock';
+                    return (
+                      <article key={p.id} className="catalog-card">
+                        <div className="catalog-img-wrap">
+                          {p.imageUrl ? (
+                            <img
+                              src={p.imageUrl}
+                              alt={p.name}
+                              onClick={() =>
+                                setLightbox({ url: p.imageUrl, title: `[${p.sku}] ${p.name}` })
+                              }
+                            />
+                          ) : (
+                            <button
+                              type="button"
+                              className="btn-secondary btn-sm"
+                              onClick={() => setLinkFinderState({ open: true, product: p })}
+                            >
+                              <ImagePlus size={15} /> Thêm ảnh & Tìm link mua
+                            </button>
+                          )}
+                        </div>
+                        <div className="catalog-card-body">
+                          <div style={{ display: 'flex', justifyContent: 'space-between', gap: 6 }}>
+                            <span className="mono" style={{ fontSize: 12, fontWeight: 700, color: '#0B6B58' }}>
+                              {COUNTRY_SHORT_LABELS[p.originCountry]} • {p.sku}
+                            </span>
+                            <button
+                              type="button"
+                              className={`badge badge-btn badge-${PICKUP_STATUS_META[pStatus].tone}`}
+                              onClick={() => void handleCyclePickupStatus(p)}
+                            >
+                              {p.stockQty} • {PICKUP_STATUS_META[pStatus].shortLabel}
+                            </button>
+                          </div>
+                          <div className="cell-title">{p.name}</div>
+                          {p.variantBreakdown && (
+                            <div className="cell-sub" style={{ color: '#11191F' }}>
+                              {p.variantBreakdown}
+                            </div>
+                          )}
+                          {p.supplierName && (
+                            <div className="cell-sub">📍 {p.supplierName}</div>
+                          )}
+                          <div className="price-tiers-box">
+                            <div>
+                              <div className="cell-sub">Giá Giao (Sỉ)</div>
+                              <strong className="mono text-success">
+                                {p.wholesalePrice > 0 ? formatVnd(p.wholesalePrice) : '—'}
+                              </strong>
+                            </div>
+                            <div>
+                              <div className="cell-sub">Giá Bán Lẻ</div>
+                              <strong className="mono">
+                                {p.retailPrice > 0 ? formatVnd(p.retailPrice) : 'Chưa rõ'}
+                              </strong>
+                            </div>
+                          </div>
+                          <div className="link-pill-row">
+                            {p.sourceLink && (
+                              <a
+                                href={p.sourceLink}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="link-pill is-buy"
+                              >
+                                Mở link mua <ExternalLink size={10} />
+                              </a>
+                            )}
+                            {p.fbLink && (
+                              <a
+                                href={p.fbLink}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="link-pill is-fb"
+                              >
+                                Bài FB <ExternalLink size={10} />
+                              </a>
+                            )}
+                          </div>
+                          <div style={{ display: 'flex', gap: 6, marginTop: 'auto', paddingTop: 4 }}>
+                            <button
+                              type="button"
+                              className="btn-secondary btn-sm"
+                              style={{ flex: 1 }}
+                              onClick={() => setLinkFinderState({ open: true, product: p })}
+                            >
+                              <Search size={13} /> Link & Ảnh
+                            </button>
+                            <button
+                              type="button"
+                              className="btn-primary btn-sm"
+                              style={{ flex: 1 }}
+                              onClick={() =>
+                                setMovementModalState({
+                                  open: true,
+                                  defaultType: 'export_wholesale',
+                                  defaultProductId: p.id,
+                                })
+                              }
+                            >
+                              Xuất kho
+                            </button>
+                          </div>
+                        </div>
+                      </article>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
           )}
 
           {/* ==================== TAB 2: FOREIGN ORDERS ==================== */}
@@ -1616,9 +2074,9 @@ export function App() {
             <section className="panel">
               <div className="panel-header">
                 <div>
-                  <h2 className="panel-title">Danh Sách Đơn Nhận Order Hàng Nước Ngoài</h2>
+                  <h2 className="panel-title">Danh Sách Đơn Nhận Order Khách Sỉ / Lẻ (Đài • Hàn • Thái)</h2>
                   <p className="panel-subtitle">
-                    Quản lý tiến độ mua hàng, mã vận đơn quốc tế, tiền cọc, đối chiếu ảnh và nhập thẳng vào tồn kho
+                    Quản lý tiến độ mua hàng, chuyến bay về VN, tiền cọc, đối chiếu ảnh và nhập thẳng vào tồn kho
                   </p>
                 </div>
                 <div className="header-inline-actions">
@@ -1647,7 +2105,7 @@ export function App() {
                     <input
                       id="search-orders"
                       className="input-sm"
-                      placeholder="Tìm mã đơn, tên khách, SĐT, mặt hàng, mã vận đơn..."
+                      placeholder="Tìm mã đơn, tên khách, SĐT, mặt hàng, chuyến bay..."
                       value={orderSearch}
                       onChange={(e) => setOrderSearch(e.target.value)}
                     />
@@ -1675,8 +2133,8 @@ export function App() {
                     value={orderTierFilter}
                     onChange={(e) => setOrderTierFilter(e.target.value)}
                   >
-                    <option value="ALL">Mọi loại đơn (Buôn / Lẻ / Ôm kho)</option>
-                    <option value="wholesale">Đơn Bán Buôn (Giá sỉ)</option>
+                    <option value="ALL">Mọi loại đơn (Giá giao sỉ / Lẻ / Ôm kho)</option>
+                    <option value="wholesale">Đơn Giá Giao / Bán Sỉ</option>
                     <option value="retail">Đơn Bán Lẻ</option>
                     <option value="stock_import">Kho Nhập Ôm Lô</option>
                   </select>
@@ -1686,9 +2144,9 @@ export function App() {
               {filteredOrders.length === 0 ? (
                 <div className="empty-state">
                   <Globe2 size={30} />
-                  <h3>Chưa có đơn order nước ngoài nào khớp bộ lọc</h3>
+                  <h3>Chưa có đơn order nào khớp bộ lọc</h3>
                   <p>
-                    Bấm "Nhận đơn order mới" để ghi nhận đơn khách đặt từ Trung Quốc, Hàn, Nhật, Mỹ, Thái, Âu.
+                    Bấm "Nhận đơn order mới" để ghi nhận đơn khách đặt từ Đài Loan, Hàn Quốc, Thái Lan.
                   </p>
                   <button
                     type="button"
@@ -1705,9 +2163,9 @@ export function App() {
                       <tr>
                         <th>Mã đơn & Mặt hàng</th>
                         <th>Khách hàng & Loại giá</th>
-                        <th>Nguồn & Tracking</th>
+                        <th>Thị trường & Điểm mua</th>
                         <th className="num">SL đặt / Về</th>
-                        <th className="num">Giá bán & Công nợ</th>
+                        <th className="num">Thành tiền & Công nợ</th>
                         <th>Tiến độ & Đối chiếu ảnh</th>
                         <th className="num">Thao tác</th>
                       </tr>
@@ -1759,7 +2217,7 @@ export function App() {
                                 style={{ marginTop: 4 }}
                               >
                                 {o.saleTier === 'wholesale'
-                                  ? 'Giá Bán Buôn'
+                                  ? 'Giá Giao / Sỉ'
                                   : o.saleTier === 'retail'
                                   ? 'Giá Bán Lẻ'
                                   : 'Nhập Ôm Kho'}
@@ -1767,7 +2225,7 @@ export function App() {
                             </td>
 
                             <td>
-                              <div className="cell-title">{COUNTRY_LABELS[o.sourceCountry]}</div>
+                              <div className="cell-title">{COUNTRY_SHORT_LABELS[o.sourceCountry]}</div>
                               <div className="cell-sub">
                                 {o.sourcePlatform || 'Trực tiếp'} •{' '}
                                 <span className="mono">
@@ -1775,7 +2233,7 @@ export function App() {
                                 </span>
                               </div>
                               <div className="cell-sub mono">
-                                Vận đơn: {o.trackingCode || 'Chờ mã'}
+                                Chuyến/Mã: {o.trackingCode || 'Chờ mã'}
                               </div>
                             </td>
 
@@ -1825,7 +2283,6 @@ export function App() {
                                 <button
                                   type="button"
                                   className="btn-secondary btn-sm"
-                                  title="Tải ảnh & Đối chiếu mẫu đặt vs hàng về"
                                   onClick={() => setCompareOrder(o)}
                                 >
                                   <ScanEye size={14} /> Đối chiếu ảnh
@@ -1835,7 +2292,6 @@ export function App() {
                                     <button
                                       type="button"
                                       className="btn-primary btn-sm"
-                                      title="Cộng số lượng thực về vào tồn kho"
                                       onClick={() =>
                                         void importOrderIntoWarehouseStock(
                                           o,
@@ -1859,7 +2315,6 @@ export function App() {
                                 <button
                                   type="button"
                                   className="btn-icon"
-                                  title="Sửa đơn"
                                   onClick={() => setOrderModalState({ open: true, editing: o })}
                                 >
                                   <Edit3 size={15} />
@@ -1867,7 +2322,6 @@ export function App() {
                                 <button
                                   type="button"
                                   className="btn-icon text-danger"
-                                  title="Xóa đơn"
                                   onClick={() =>
                                     void handleDeleteDoc('orders', o.id, `đơn ${o.orderCode}`)
                                   }
@@ -1886,353 +2340,16 @@ export function App() {
             </section>
           )}
 
-          {/* ==================== TAB 3: INVENTORY & WHOLESALE/RETAIL PRICING ==================== */}
-          {activeTab === 'inventory' && (
-            <section className="panel">
-              <div className="panel-header">
-                <div>
-                  <h2 className="panel-title">
-                    Danh Mục Tồn Kho, Vị Trí Kệ & Bảng Giá Bán Buôn / Bán Lẻ
-                  </h2>
-                  <p className="panel-subtitle">
-                    Quản lý chặt chẽ số lượng tồn thực tế, số lượng đang về và chính sách giá sỉ / giá lẻ
-                  </p>
-                </div>
-                <div className="header-inline-actions">
-                  <button
-                    type="button"
-                    className="btn-secondary btn-sm"
-                    onClick={() =>
-                      printInventorySheet(
-                        filteredProducts,
-                        activeSetting.warehouseName,
-                        activeSetting.warehouseAddress
-                      )
-                    }
-                    disabled={filteredProducts.length === 0}
-                  >
-                    <Printer size={14} /> In Bảng Tồn & Báo Giá
-                  </button>
-                  <button
-                    type="button"
-                    className="btn-secondary btn-sm"
-                    onClick={() => exportProductsInventoryCsv(filteredProducts)}
-                    disabled={filteredProducts.length === 0}
-                  >
-                    <FileSpreadsheet size={14} /> Xuất Excel Tồn Kho
-                  </button>
-                  <button
-                    type="button"
-                    className="btn-primary btn-sm"
-                    onClick={() => setProductModalState({ open: true, editing: null })}
-                  >
-                    <Plus size={15} /> Thêm mặt hàng mới
-                  </button>
-                </div>
-              </div>
-
-              <div className="toolbar">
-                <div className="toolbar-group">
-                  <div className="search-box">
-                    <Search size={15} />
-                    <input
-                      id="search-inventory"
-                      className="input-sm"
-                      placeholder="Tìm theo mã SKU, tên sản phẩm, nhóm hàng, vị trí kệ..."
-                      value={invSearch}
-                      onChange={(e) => setInvSearch(e.target.value)}
-                    />
-                  </div>
-
-                  <select
-                    aria-label="Lọc tình trạng tồn kho"
-                    className="input-sm"
-                    style={{ width: 'auto' }}
-                    value={invStockFilter}
-                    onChange={(e) => setInvStockFilter(e.target.value as 'ALL' | 'LOW' | 'OUT')}
-                  >
-                    <option value="ALL">Tất cả mặt hàng ({products.length})</option>
-                    <option value="LOW">Sắp hết / Dưới định mức ({metrics.lowStockItems.length})</option>
-                    <option value="OUT">Đã hết hàng (Tồn = 0)</option>
-                  </select>
-                </div>
-
-                <div className="header-inline-actions">
-                  <button
-                    type="button"
-                    className={`btn-secondary btn-sm ${invViewMode === 'table' ? 'text-success' : ''}`}
-                    onClick={() => setInvViewMode('table')}
-                  >
-                    <List size={14} /> Bảng quản lý kho
-                  </button>
-                  <button
-                    type="button"
-                    className={`btn-secondary btn-sm ${invViewMode === 'catalog' ? 'text-success' : ''}`}
-                    onClick={() => setInvViewMode('catalog')}
-                  >
-                    <LayoutGrid size={14} /> Thẻ ảnh báo giá sỉ/lẻ
-                  </button>
-                </div>
-              </div>
-
-              {filteredProducts.length === 0 ? (
-                <div className="empty-state">
-                  <Boxes size={30} />
-                  <h3>Không có sản phẩm nào trong danh sách</h3>
-                  <p>Thêm mặt hàng mới để quản lý số lượng tồn kho, giá vốn, giá bán buôn và giá bán lẻ.</p>
-                  <button
-                    type="button"
-                    className="btn-primary btn-sm"
-                    onClick={() => setProductModalState({ open: true, editing: null })}
-                  >
-                    <Plus size={15} /> Thêm sản phẩm vào kho
-                  </button>
-                </div>
-              ) : invViewMode === 'table' ? (
-                <div className="table-scroll">
-                  <table className="data-table">
-                    <thead>
-                      <tr>
-                        <th>Sản phẩm & Mã SKU</th>
-                        <th>Vị trí kệ / Xuất xứ</th>
-                        <th className="num">Tồn thực tế</th>
-                        <th className="num">Giá vốn nhập</th>
-                        <th className="num">Giá Bán Buôn (SL sỉ)</th>
-                        <th className="num">Giá Bán Lẻ</th>
-                        <th className="num">Giá trị tồn (Vốn)</th>
-                        <th className="num">Thao tác</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {filteredProducts.map((p) => {
-                        const incoming = metrics.incomingByProd.get(p.id) || 0;
-                        const isLow = p.stockQty <= p.minStockAlert;
-                        const wsMargin =
-                          p.costPrice > 0
-                            ? Math.round(((p.wholesalePrice - p.costPrice) / p.costPrice) * 100)
-                            : 0;
-                        const rtMargin =
-                          p.costPrice > 0
-                            ? Math.round(((p.retailPrice - p.costPrice) / p.costPrice) * 100)
-                            : 0;
-                        return (
-                          <tr key={p.id}>
-                            <td>
-                              <div className="cell-product">
-                                {p.imageUrl ? (
-                                  <img
-                                    src={p.imageUrl}
-                                    alt={p.name}
-                                    className="row-thumb"
-                                    onClick={() =>
-                                      setLightbox({ url: p.imageUrl, title: `[${p.sku}] ${p.name}` })
-                                    }
-                                  />
-                                ) : (
-                                  <div className="row-thumb-empty">K.Ảnh</div>
-                                )}
-                                <div>
-                                  <div className="mono" style={{ fontSize: 11.5, fontWeight: 700, color: '#0B6B58' }}>
-                                    {p.sku}
-                                  </div>
-                                  <div className="cell-title">{p.name}</div>
-                                  <div className="cell-sub">{p.category}</div>
-                                </div>
-                              </div>
-                            </td>
-
-                            <td>
-                              <div className="cell-title">{p.shelfLocation || 'Chưa xếp kệ'}</div>
-                              <div className="cell-sub">{COUNTRY_LABELS[p.originCountry]}</div>
-                            </td>
-
-                            <td className="num mono">
-                              <div>
-                                <span
-                                  className={`badge ${
-                                    p.stockQty === 0
-                                      ? 'badge-danger'
-                                      : isLow
-                                      ? 'badge-warning'
-                                      : 'badge-success'
-                                  }`}
-                                >
-                                  {p.stockQty} {p.unit}
-                                </span>
-                              </div>
-                              {incoming > 0 && (
-                                <div className="cell-sub text-success">+{incoming} đang về</div>
-                              )}
-                            </td>
-
-                            <td className="num mono">
-                              <div>{formatVnd(p.costPrice)}</div>
-                              {p.foreignPrice > 0 && (
-                                <div className="cell-sub">
-                                  ({p.foreignPrice} {p.foreignCurrency})
-                                </div>
-                              )}
-                            </td>
-
-                            <td className="num mono">
-                              <div style={{ fontWeight: 700, color: '#0B6B58' }}>
-                                {formatVnd(p.wholesalePrice)}
-                              </div>
-                              <div className="cell-sub">
-                                Sỉ ≥ {p.minWholesaleQty} • Lãi {wsMargin}%
-                              </div>
-                            </td>
-
-                            <td className="num mono">
-                              <div style={{ fontWeight: 700 }}>{formatVnd(p.retailPrice)}</div>
-                              <div className="cell-sub">Lãi {rtMargin}%</div>
-                            </td>
-
-                            <td className="num mono" style={{ fontWeight: 600 }}>
-                              {formatVnd(p.stockQty * p.costPrice)}
-                            </td>
-
-                            <td className="num">
-                              <div className="row-actions">
-                                <button
-                                  type="button"
-                                  className="btn-secondary btn-sm"
-                                  title="Xuất bán buôn mặt hàng này"
-                                  onClick={() =>
-                                    setMovementModalState({
-                                      open: true,
-                                      defaultType: 'export_wholesale',
-                                      defaultProductId: p.id,
-                                    })
-                                  }
-                                >
-                                  Xuất sỉ
-                                </button>
-                                <button
-                                  type="button"
-                                  className="btn-secondary btn-sm"
-                                  title="Xuất bán lẻ"
-                                  onClick={() =>
-                                    setMovementModalState({
-                                      open: true,
-                                      defaultType: 'export_retail',
-                                      defaultProductId: p.id,
-                                    })
-                                  }
-                                >
-                                  Xuất lẻ
-                                </button>
-                                <button
-                                  type="button"
-                                  className="btn-icon"
-                                  title="Chỉnh sửa giá & tồn"
-                                  onClick={() => setProductModalState({ open: true, editing: p })}
-                                >
-                                  <Edit3 size={15} />
-                                </button>
-                                <button
-                                  type="button"
-                                  className="btn-icon text-danger"
-                                  title="Xóa sản phẩm"
-                                  onClick={() =>
-                                    void handleDeleteDoc('products', p.id, `mặt hàng ${p.sku}`)
-                                  }
-                                >
-                                  <Trash2 size={15} />
-                                </button>
-                              </div>
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
-              ) : (
-                <div className="catalog-grid">
-                  {filteredProducts.map((p) => (
-                    <article key={p.id} className="catalog-card">
-                      <div className="catalog-img-wrap">
-                        {p.imageUrl ? (
-                          <img
-                            src={p.imageUrl}
-                            alt={p.name}
-                            onClick={() =>
-                              setLightbox({ url: p.imageUrl, title: `[${p.sku}] ${p.name}` })
-                            }
-                          />
-                        ) : (
-                          <span className="cell-sub">Chưa có ảnh mẫu</span>
-                        )}
-                      </div>
-                      <div className="catalog-card-body">
-                        <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
-                          <span className="mono" style={{ fontSize: 12, fontWeight: 700, color: '#0B6B58' }}>
-                            {p.sku}
-                          </span>
-                          <span
-                            className={`badge ${
-                              p.stockQty <= p.minStockAlert ? 'badge-warning' : 'badge-success'
-                            }`}
-                          >
-                            Tồn: {p.stockQty} {p.unit}
-                          </span>
-                        </div>
-                        <div className="cell-title">{p.name}</div>
-                        <div className="cell-sub">
-                          Kệ: {p.shelfLocation || '—'} • {COUNTRY_LABELS[p.originCountry]}
-                        </div>
-                        <div className="price-tiers-box">
-                          <div>
-                            <div className="cell-sub">Giá Buôn (≥{p.minWholesaleQty})</div>
-                            <strong className="mono text-success">{formatVnd(p.wholesalePrice)}</strong>
-                          </div>
-                          <div>
-                            <div className="cell-sub">Giá Bán Lẻ</div>
-                            <strong className="mono">{formatVnd(p.retailPrice)}</strong>
-                          </div>
-                        </div>
-                        <div style={{ display: 'flex', gap: 8, marginTop: 'auto' }}>
-                          <button
-                            type="button"
-                            className="btn-primary btn-sm"
-                            style={{ flex: 1 }}
-                            onClick={() =>
-                              setMovementModalState({
-                                open: true,
-                                defaultType: 'export_wholesale',
-                                defaultProductId: p.id,
-                              })
-                            }
-                          >
-                            Xuất kho
-                          </button>
-                          <button
-                            type="button"
-                            className="btn-secondary btn-sm"
-                            onClick={() => setProductModalState({ open: true, editing: p })}
-                          >
-                            Sửa
-                          </button>
-                        </div>
-                      </div>
-                    </article>
-                  ))}
-                </div>
-              )}
-            </section>
-          )}
-
-          {/* ==================== TAB 4: IMAGE RECONCILIATION ==================== */}
+          {/* ==================== TAB 3: IMAGE RECONCILIATION ==================== */}
           {activeTab === 'reconcile' && (
             <section className="panel">
               <div className="panel-header">
                 <div>
                   <h2 className="panel-title">
-                    Trung Tâm Đối Chiếu Hình Ảnh Mẫu Đặt Hàng & Ảnh Kiện Về Kho
+                    Trung Tâm Đối Chiếu Hình Ảnh Mẫu Đặt Hàng & Ảnh Thùng Hàng Về Kho
                   </h2>
                   <p className="panel-subtitle">
-                    So sánh trực quan ảnh khách đặt với ảnh khui thùng thực tế để phát hiện sai màu, vỡ hỏng, thiếu số lượng trước khi nhập tồn
+                    So sánh trực quan ảnh khách đặt với ảnh khui kiện thực tế để kiểm tra mẫu mã, vị bánh/trà & số lượng
                   </p>
                 </div>
                 <div className="status-chip-group">
@@ -2262,7 +2379,7 @@ export function App() {
                 <div className="empty-state">
                   <ImageIcon size={30} />
                   <h3>Không có kiện hàng nào trong mục đối chiếu này</h3>
-                  <p>Khi hàng nước ngoài về tới kho, nhân viên bấm "Tải ảnh & Đối chiếu" để chụp ảnh khui kiện.</p>
+                  <p>Khi thùng bay từ Đài Loan / Hàn Quốc / Thái Lan về tới kho, bấm mở bàn đối chiếu để chụp/dán ảnh kiểm hàng.</p>
                 </div>
               ) : (
                 <div className="reconcile-cards-grid">
@@ -2271,7 +2388,7 @@ export function App() {
                       <div style={{ display: 'flex', justifyContent: 'space-between', gap: 10, alignItems: 'flex-start' }}>
                         <div>
                           <div className="mono" style={{ fontSize: 12, fontWeight: 700, color: '#0B6B58' }}>
-                            {o.orderCode} • Tracking: {o.trackingCode || 'Chưa có'}
+                            {o.orderCode} • {COUNTRY_SHORT_LABELS[o.sourceCountry]} • {o.trackingCode || 'Chưa có mã'}
                           </div>
                           <div className="cell-title">{o.productName}</div>
                           <div className="cell-sub">
@@ -2351,14 +2468,14 @@ export function App() {
             </section>
           )}
 
-          {/* ==================== TAB 5: STOCK EXPORT / IMPORT MOVEMENTS ==================== */}
+          {/* ==================== TAB 4: STOCK EXPORT / IMPORT MOVEMENTS ==================== */}
           {activeTab === 'movements' && (
             <section className="panel">
               <div className="panel-header">
                 <div>
-                  <h2 className="panel-title">Xuất Tồn Kho, Nhập Kho & Nhật Ký Thẻ Kho</h2>
+                  <h2 className="panel-title">Xuất Tồn Kho (Giá Giao Sỉ / Giá Lẻ), Nhập Kho & Thẻ Kho</h2>
                   <p className="panel-subtitle">
-                    Xuất bán buôn, xuất bán lẻ, kiểm kê chốt tồn, in phiếu giao hàng và xuất báo cáo Excel
+                    Xuất giá giao sỉ, xuất bán lẻ, kiểm kê chốt tồn, in phiếu giao hàng và xuất báo cáo Excel
                   </p>
                 </div>
                 <div className="header-inline-actions">
@@ -2368,7 +2485,7 @@ export function App() {
                     onClick={() => exportProductsInventoryCsv(products)}
                     disabled={products.length === 0}
                   >
-                    <FileSpreadsheet size={14} /> Xuất Excel Tồn Kho Hiện Tại
+                    <FileSpreadsheet size={14} /> Xuất Excel Tồn Kho
                   </button>
                   <button
                     type="button"
@@ -2381,9 +2498,7 @@ export function App() {
                   <button
                     type="button"
                     className="btn-secondary btn-sm"
-                    onClick={() =>
-                      setMovementModalState({ open: true, defaultType: 'import' })
-                    }
+                    onClick={() => setMovementModalState({ open: true, defaultType: 'import' })}
                     disabled={products.length === 0}
                   >
                     <ArrowDownToLine size={14} /> Lập Phiếu Nhập Kho
@@ -2429,9 +2544,7 @@ export function App() {
                 <div className="empty-state">
                   <PackageCheck size={30} />
                   <h3>Chưa có phiếu xuất / nhập tồn kho</h3>
-                  <p>
-                    Hãy thêm sản phẩm vào kho rồi bấm "Lập Phiếu Xuất Kho" hoặc "Lập Phiếu Nhập Kho" để hệ thống tự động trừ/cộng tồn và in phiếu giao nhận.
-                  </p>
+                  <p>Bấm "Lập Phiếu Xuất Kho" hoặc "Lập Phiếu Nhập Kho" để tự động trừ/cộng tồn và in phiếu giao nhận.</p>
                 </div>
               ) : (
                 <div className="table-scroll">
@@ -2526,16 +2639,237 @@ export function App() {
             </section>
           )}
 
-          {/* ==================== TAB 6: CUSTOMERS, RATES & TEAM COLLABORATION ==================== */}
+          {/* ==================== TAB 5: OVERVIEW & CALCULATOR ==================== */}
+          {activeTab === 'overview' && (
+            <>
+              <section className="kpi-grid" aria-label="Chỉ số vận hành kho">
+                <div className="kpi-card">
+                  <div className="kpi-top">
+                    <span>Tổng vốn kho & đợt gom</span>
+                    <Boxes size={16} />
+                  </div>
+                  <div className="kpi-value mono">{formatVnd(metrics.totalStockCost)}</div>
+                  <div className="kpi-foot">
+                    {metrics.totalSkus} mặt hàng • {formatNumber(metrics.totalUnits)} đơn vị
+                  </div>
+                </div>
+
+                <div className="kpi-card">
+                  <div className="kpi-top">
+                    <span>Tổng theo Giá Giao (Sỉ)</span>
+                    <ArrowUpFromLine size={16} />
+                  </div>
+                  <div className="kpi-value mono text-success">
+                    {formatVnd(metrics.totalStockWholesale)}
+                  </div>
+                  <div className="kpi-foot">
+                    Đã xuất kho: {formatVnd(metrics.totalExportRevenue)}
+                  </div>
+                </div>
+
+                <div className="kpi-card">
+                  <div className="kpi-top">
+                    <span>Mặt hàng thiếu ảnh / thiếu link</span>
+                    <Search size={16} />
+                  </div>
+                  <div className="kpi-value mono text-warning">
+                    {metrics.missingImageCount} ảnh / {metrics.missingLinkCount} link
+                  </div>
+                  <div className="kpi-foot">
+                    Bấm sang Kho & Bảng Hàng để dán ảnh & tìm link Shopee/Coupang
+                  </div>
+                </div>
+
+                <div className="kpi-card">
+                  <div className="kpi-top">
+                    <span>Đơn order & Công nợ phải thu</span>
+                    <Globe2 size={16} />
+                  </div>
+                  <div className="kpi-value mono">{formatVnd(metrics.totalOrderReceivable)}</div>
+                  <div className="kpi-foot">
+                    {metrics.activeOrders.length} đơn đang xử lý
+                  </div>
+                </div>
+              </section>
+
+              <div className="two-col-grid">
+                <section className="panel">
+                  <div className="panel-header">
+                    <div>
+                      <h2 className="panel-title">
+                        Công Cụ Tính Nhanh Giá Vốn Hàng Đài (TWD) • Hàn (KRW) • Thái (THB)
+                      </h2>
+                      <p className="panel-subtitle">
+                        Nhập giá kệ/web ngoại tệ + cước xách tay/bay để ra ngay Giá giao sỉ & Giá bán lẻ
+                      </p>
+                    </div>
+                  </div>
+                  <div className="panel-body" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+                    <div className="form-grid-3">
+                      <div>
+                        <label htmlFor="calc-curr" className="field-label">
+                          Ngoại tệ
+                        </label>
+                        <select
+                          id="calc-curr"
+                          className="input"
+                          value={calcCurr}
+                          onChange={(e) => setCalcCurr(e.target.value as CurrencyCode)}
+                        >
+                          {(Object.keys(CURRENCY_SYMBOLS) as CurrencyCode[]).map((c) => (
+                            <option key={c} value={c}>
+                              {CURRENCY_SYMBOLS[c]} (Tỷ giá: {getRateForCurrency(c, activeSetting)})
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div>
+                        <label htmlFor="calc-price" className="field-label">
+                          Giá mua kệ / web (1 SP)
+                        </label>
+                        <input
+                          id="calc-price"
+                          type="number"
+                          min={0}
+                          step="0.01"
+                          className="input mono"
+                          value={calcPrice}
+                          onChange={(e) => setCalcPrice(Number(e.target.value) || 0)}
+                        />
+                      </div>
+                      <div>
+                        <label htmlFor="calc-qty" className="field-label">
+                          Số lượng gom
+                        </label>
+                        <input
+                          id="calc-qty"
+                          type="number"
+                          min={1}
+                          className="input mono"
+                          value={calcQty}
+                          onChange={(e) => setCalcQty(Math.max(1, Number(e.target.value) || 1))}
+                        />
+                      </div>
+                    </div>
+
+                    <div className="form-grid-2">
+                      <div>
+                        <label htmlFor="calc-weight" className="field-label">
+                          Tổng cân nặng lô (kg) × {formatVnd(activeSetting.defaultShippingPerKg)}/kg
+                        </label>
+                        <input
+                          id="calc-weight"
+                          type="number"
+                          min={0}
+                          step="0.1"
+                          className="input mono"
+                          value={calcWeight}
+                          onChange={(e) => setCalcWeight(Number(e.target.value) || 0)}
+                        />
+                      </div>
+                      <div>
+                        <label htmlFor="calc-fee" className="field-label">
+                          Phụ phí ship nội địa Đài/Hàn/Thái (VNĐ)
+                        </label>
+                        <input
+                          id="calc-fee"
+                          type="number"
+                          min={0}
+                          className="input mono"
+                          value={calcFee}
+                          onChange={(e) => setCalcFee(Number(e.target.value) || 0)}
+                        />
+                      </div>
+                    </div>
+
+                    <div className="calc-summary-strip">
+                      <div>
+                        <div className="field-label">Giá vốn về VN / 1 SP</div>
+                        <div className="mono" style={{ fontSize: 17, fontWeight: 700 }}>
+                          {formatVnd(quickCalcUnitCost)}
+                        </div>
+                      </div>
+                      <div>
+                        <div className="field-label">Gợi ý Giá Giao Sỉ (+18%)</div>
+                        <div className="mono text-success" style={{ fontSize: 17, fontWeight: 700 }}>
+                          {formatVnd(Math.round(quickCalcUnitCost * 1.18))}
+                        </div>
+                      </div>
+                      <div>
+                        <div className="field-label">Gợi ý Giá Bán Lẻ (+42%)</div>
+                        <div className="mono" style={{ fontSize: 17, fontWeight: 700 }}>
+                          {formatVnd(Math.round(quickCalcUnitCost * 1.42))}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </section>
+
+                <section className="panel">
+                  <div className="panel-header">
+                    <div>
+                      <h2 className="panel-title">Lối Tắt Nghiệp Vụ Nhanh</h2>
+                      <p className="panel-subtitle">
+                        Các công cụ dành riêng cho quy trình gom hàng Đài Loan, Hàn Quốc, Thái Lan
+                      </p>
+                    </div>
+                  </div>
+                  <div className="panel-body" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                    <button
+                      type="button"
+                      className="btn-primary"
+                      style={{ justifyContent: 'space-between' }}
+                      onClick={() => setSheetImportOpen(true)}
+                    >
+                      <span>📋 Nhập 55 mặt hàng từ Sheet "Hàng Đài 26/12" (hoặc dán Sheet mới)</span>
+                      <ArrowRight size={16} />
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-secondary"
+                      style={{ justifyContent: 'space-between' }}
+                      onClick={() => setLinkFinderState({ open: true, product: null })}
+                    >
+                      <span>🔍 Mở Trợ Lý Tìm Link Mua Shopee Đài • Coupang Hàn • Shopee Thái</span>
+                      <ArrowRight size={16} />
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-secondary"
+                      style={{ justifyContent: 'space-between' }}
+                      onClick={() => {
+                        setInvQuickFilter('NO_IMAGE');
+                        setActiveTab('inventory');
+                      }}
+                    >
+                      <span>📷 Lọc các mặt hàng chưa có ảnh ({metrics.missingImageCount} mã) để bổ sung</span>
+                      <ArrowRight size={16} />
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-secondary"
+                      style={{ justifyContent: 'space-between' }}
+                      onClick={() => exportProductsInventoryCsv(products)}
+                      disabled={products.length === 0}
+                    >
+                      <span>📊 Xuất file Excel CSV Tồn Kho & Giá Lẻ / Giá Giao Sỉ</span>
+                      <Download size={16} />
+                    </button>
+                  </div>
+                </section>
+              </div>
+            </>
+          )}
+
+          {/* ==================== TAB 6: CUSTOMERS, RATES & TEAM ==================== */}
           {activeTab === 'partners' && (
             <div className="two-col-grid">
-              {/* Customers & Suppliers */}
               <section className="panel">
                 <div className="panel-header">
                   <div>
-                    <h2 className="panel-title">Danh Sách Đại Lý Sỉ, Khách Lẻ & Xưởng Ngoại</h2>
+                    <h2 className="panel-title">Danh Sách Khách Sỉ (Giá Giao), Khách Lẻ & Điểm Mua</h2>
                     <p className="panel-subtitle">
-                      Lưu tuyến nhà xe gửi hàng, chính sách giá và công nợ phải thu
+                      Lưu thông tin khách sỉ quen, tuyến gửi hàng và theo dõi công nợ
                     </p>
                   </div>
                   <button
@@ -2550,8 +2884,8 @@ export function App() {
                 {customers.length === 0 ? (
                   <div className="empty-state">
                     <Users size={28} />
-                    <h3>Chưa có hồ sơ khách sỉ / nhà cung cấp</h3>
-                    <p>Lưu danh bạ đại lý lấy buôn để chọn nhanh khi tạo đơn order và phiếu xuất kho.</p>
+                    <h3>Chưa có hồ sơ khách sỉ / điểm mua</h3>
+                    <p>Lưu danh bạ khách sỉ để chọn nhanh khi tạo đơn order và phiếu xuất kho.</p>
                   </div>
                 ) : (
                   <div className="table-scroll">
@@ -2560,7 +2894,7 @@ export function App() {
                         <tr>
                           <th>Khách hàng / Đối tác</th>
                           <th>Phân nhóm</th>
-                          <th>Tuyến vận chuyển</th>
+                          <th>Tuyến giao hàng</th>
                           <th className="num">Công nợ</th>
                           <th className="num">Sửa</th>
                         </tr>
@@ -2593,18 +2927,14 @@ export function App() {
                                 <button
                                   type="button"
                                   className="btn-icon"
-                                  onClick={() =>
-                                    setCustomerModalState({ open: true, editing: c })
-                                  }
+                                  onClick={() => setCustomerModalState({ open: true, editing: c })}
                                 >
                                   <Edit3 size={14} />
                                 </button>
                                 <button
                                   type="button"
                                   className="btn-icon text-danger"
-                                  onClick={() =>
-                                    void handleDeleteDoc('customers', c.id, c.name)
-                                  }
+                                  onClick={() => void handleDeleteDoc('customers', c.id, c.name)}
                                 >
                                   <Trash2 size={14} />
                                 </button>
@@ -2618,15 +2948,14 @@ export function App() {
                 )}
               </section>
 
-              {/* Warehouse Settings, Currency Rates & Team Invitations */}
               <section className="panel">
                 <div className="panel-header">
                   <div>
-                    <h2 className="panel-title">Cấu Hình Kho, Bảng Tỷ Giá & Phân Quyền Team</h2>
+                    <h2 className="panel-title">Cấu Hình Kho, Tỷ Giá Đài • Hàn • Thái & Team</h2>
                     <p className="panel-subtitle">
                       {isViewingOwnWarehouse
-                        ? 'Mời email Google của nhân sự trong team để mọi người chấp nhận và cùng quản lý kho'
-                        : `Bạn đang làm việc trong kho team "${activeSetting.warehouseName}" của chủ kho ${activeSetting.ownerEmail}`}
+                        ? 'Chỉnh tỷ giá TWD / KRW / THB mặc định và mời Gmail nhân sự trong team cùng quản lý kho'
+                        : `Đang làm việc trong kho team "${activeSetting.warehouseName}" (${activeSetting.ownerEmail})`}
                     </p>
                   </div>
                   {!isViewingOwnWarehouse && user && (
@@ -2694,24 +3023,24 @@ export function App() {
                   <div className="form-section-title">Bảng tỷ giá ngoại tệ mặc định (VNĐ)</div>
                   <div className="form-grid-3">
                     <div>
-                      <label htmlFor="rate-cny" className="field-label">
-                        Tệ Trung (1 CNY)
+                      <label htmlFor="rate-twd" className="field-label">
+                        🇹🇼 Đài tệ (1 TWD)
                       </label>
                       <input
-                        id="rate-cny"
+                        id="rate-twd"
                         type="number"
-                        step="0.1"
+                        step="0.5"
                         disabled={!isViewingOwnWarehouse}
                         className="input mono"
-                        value={settingDraft.rateCNY}
+                        value={settingDraft.rateTWD || 815}
                         onChange={(e) =>
-                          setSettingDraft({ ...settingDraft, rateCNY: Number(e.target.value) || 0 })
+                          setSettingDraft({ ...settingDraft, rateTWD: Number(e.target.value) || 0 })
                         }
                       />
                     </div>
                     <div>
                       <label htmlFor="rate-krw" className="field-label">
-                        Won Hàn (1 KRW)
+                        🇰🇷 Won Hàn (1 KRW)
                       </label>
                       <input
                         id="rate-krw"
@@ -2726,8 +3055,24 @@ export function App() {
                       />
                     </div>
                     <div>
+                      <label htmlFor="rate-thb" className="field-label">
+                        🇹🇭 Baht Thái (1 THB)
+                      </label>
+                      <input
+                        id="rate-thb"
+                        type="number"
+                        step="0.5"
+                        disabled={!isViewingOwnWarehouse}
+                        className="input mono"
+                        value={settingDraft.rateTHB}
+                        onChange={(e) =>
+                          setSettingDraft({ ...settingDraft, rateTHB: Number(e.target.value) || 0 })
+                        }
+                      />
+                    </div>
+                    <div>
                       <label htmlFor="rate-jpy" className="field-label">
-                        Yên Nhật (1 JPY)
+                        🇯🇵 Yên Nhật (1 JPY)
                       </label>
                       <input
                         id="rate-jpy"
@@ -2742,39 +3087,24 @@ export function App() {
                       />
                     </div>
                     <div>
-                      <label htmlFor="rate-usd" className="field-label">
-                        Đô Mỹ (1 USD)
+                      <label htmlFor="rate-cny" className="field-label">
+                        🇨🇳 Tệ Trung (1 CNY)
                       </label>
                       <input
-                        id="rate-usd"
-                        type="number"
-                        disabled={!isViewingOwnWarehouse}
-                        className="input mono"
-                        value={settingDraft.rateUSD}
-                        onChange={(e) =>
-                          setSettingDraft({ ...settingDraft, rateUSD: Number(e.target.value) || 0 })
-                        }
-                      />
-                    </div>
-                    <div>
-                      <label htmlFor="rate-thb" className="field-label">
-                        Baht Thái (1 THB)
-                      </label>
-                      <input
-                        id="rate-thb"
+                        id="rate-cny"
                         type="number"
                         step="0.1"
                         disabled={!isViewingOwnWarehouse}
                         className="input mono"
-                        value={settingDraft.rateTHB}
+                        value={settingDraft.rateCNY}
                         onChange={(e) =>
-                          setSettingDraft({ ...settingDraft, rateTHB: Number(e.target.value) || 0 })
+                          setSettingDraft({ ...settingDraft, rateCNY: Number(e.target.value) || 0 })
                         }
                       />
                     </div>
                     <div>
                       <label htmlFor="rate-ship" className="field-label">
-                        Cước mặc định / kg
+                        Cước bay mặc định / kg
                       </label>
                       <input
                         id="rate-ship"
@@ -2803,7 +3133,7 @@ export function App() {
                             id="team-email-add"
                             type="email"
                             className="input"
-                            placeholder="Nhập Gmail của nhân viên kho / đồng đội..."
+                            placeholder="Nhập Gmail của nhân viên kho / người đi nhặt hàng..."
                             value={teamEmailInput}
                             onChange={(e) => setTeamEmailInput(e.target.value)}
                           />
@@ -2824,7 +3154,7 @@ export function App() {
                           </button>
                         </div>
                         <div className="field-hint">
-                          Khi thành viên đăng nhập bằng Gmail được mời và bấm <strong>Chấp nhận tham gia</strong>, họ sẽ có quyền tạo đơn order, đối chiếu ảnh và xuất nhập kho chung.
+                          Người đi gom hàng tại Đài/Hàn/Thái hoặc nhân viên kho tại VN đăng nhập bằng Gmail được mời và bấm <strong>Chấp nhận tham gia</strong> là cả team cập nhật chung trực tiếp!
                         </div>
 
                         <div className="email-chip-list">
@@ -2852,7 +3182,7 @@ export function App() {
                         {memberIdsDraft.filter((uid) => uid !== user?.uid).length > 0 && (
                           <div style={{ marginTop: 10 }}>
                             <div className="field-label">
-                              Thành viên đã chấp nhận ({memberIdsDraft.length - 1} thành viên):
+                              Thành viên đã tham gia ({memberIdsDraft.length - 1} người):
                             </div>
                             <div className="email-chip-list">
                               {memberIdsDraft
@@ -2895,6 +3225,7 @@ export function App() {
       {productModalState.open && (
         <ProductModal
           initial={productModalState.editing}
+          prefill={productModalState.prefill}
           setting={activeSetting}
           onClose={() => setProductModalState({ open: false })}
           onSave={handleSaveProduct}
@@ -2928,6 +3259,28 @@ export function App() {
           initial={customerModalState.editing}
           onClose={() => setCustomerModalState({ open: false })}
           onSave={handleSaveCustomer}
+        />
+      )}
+
+      {linkFinderState.open && (
+        <LinkFinderModal
+          product={linkFinderState.product}
+          onClose={() => setLinkFinderState({ open: false })}
+          onSaveToProduct={handleSaveFoundLinkToProduct}
+          onCreateNewWithFoundInfo={(prefill) =>
+            setProductModalState({
+              open: true,
+              editing: null,
+              prefill,
+            })
+          }
+        />
+      )}
+
+      {sheetImportOpen && (
+        <SheetImportModal
+          onClose={() => setSheetImportOpen(false)}
+          onImportRows={handleImportSheetRows}
         />
       )}
 

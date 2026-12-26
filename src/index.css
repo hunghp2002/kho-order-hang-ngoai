@@ -74,7 +74,7 @@ body {
 /* App Shell */
 .app-layout {
   display: grid;
-  grid-template-columns: 256px minmax(0, 1fr);
+  grid-template-columns: 262px minmax(0, 1fr);
   min-height: 100vh;
 }
 
@@ -293,7 +293,7 @@ body {
 
 .content-wrap {
   padding: 24px 28px 48px;
-  max-width: 1480px;
+  max-width: 1520px;
   width: 100%;
   display: flex;
   flex-direction: column;
@@ -425,8 +425,19 @@ body {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 14px 18px;
+  padding: 13px 18px;
   background: var(--bg-subtle);
+  border-bottom: 1px solid var(--border-subtle);
+  flex-wrap: wrap;
+}
+
+.toolbar-sub {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 18px;
+  background: #f8faf7;
   border-bottom: 1px solid var(--border-subtle);
   flex-wrap: wrap;
 }
@@ -614,13 +625,13 @@ textarea.input {
   font-weight: 600;
   font-size: 12px;
   text-align: left;
-  padding: 11px 14px;
+  padding: 11px 13px;
   border-bottom: 1px solid var(--border-subtle);
   white-space: nowrap;
 }
 
 .data-table td {
-  padding: 12px 14px;
+  padding: 11px 13px;
   border-bottom: 1px solid var(--border-subtle);
   vertical-align: middle;
 }
@@ -635,8 +646,8 @@ textarea.input {
 }
 
 .row-thumb {
-  width: 48px;
-  height: 48px;
+  width: 54px;
+  height: 54px;
   border-radius: var(--radius-sm);
   object-fit: cover;
   border: 1px solid var(--border-subtle);
@@ -646,24 +657,35 @@ textarea.input {
 }
 
 .row-thumb-empty {
-  width: 48px;
-  height: 48px;
+  width: 54px;
+  height: 54px;
   border-radius: var(--radius-sm);
-  border: 1px dashed var(--border-strong);
+  border: 1.5px dashed var(--border-strong);
   background: var(--bg-subtle);
-  color: var(--text-muted);
+  color: var(--brand-primary);
   display: flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
-  font-size: 11px;
+  font-size: 10.5px;
+  font-weight: 600;
   flex-shrink: 0;
+  cursor: pointer;
+  gap: 2px;
+  padding: 2px;
+  transition: background-color 0.14s ease, border-color 0.14s ease;
+}
+
+.row-thumb-empty:hover {
+  background: var(--brand-soft);
+  border-color: var(--brand-primary);
 }
 
 .cell-product {
   display: flex;
   align-items: center;
   gap: 11px;
-  min-width: 220px;
+  min-width: 235px;
 }
 
 .cell-title {
@@ -682,8 +704,105 @@ textarea.input {
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  gap: 6px;
+  gap: 5px;
   flex-wrap: nowrap;
+}
+
+.link-pill-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+  margin-top: 4px;
+}
+
+.link-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+  text-decoration: none;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+.link-pill:hover {
+  background: var(--bg-subtle);
+  border-color: var(--brand-primary);
+}
+
+.link-pill.is-buy {
+  background: var(--tone-success-bg);
+  color: var(--tone-success-fg);
+  border-color: #b7e1c7;
+}
+
+.link-pill.is-find {
+  background: var(--tone-warning-bg);
+  color: var(--tone-warning-fg);
+  border-color: #f3d69c;
+}
+
+.link-pill.is-fb {
+  background: var(--tone-info-bg);
+  color: var(--tone-info-fg);
+  border-color: #c3d9f7;
+}
+
+/* Sourcing Marketplace Grid */
+.sourcing-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+  gap: 10px;
+  margin-top: 6px;
+}
+
+.sourcing-card {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 11px 13px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  text-decoration: none;
+  color: var(--text-primary);
+  transition: border-color 0.14s ease, background-color 0.14s ease, transform 0.08s ease;
+}
+
+.sourcing-card:hover {
+  border-color: var(--brand-primary);
+  background: #f8fbf9;
+}
+
+.sourcing-card.is-primary {
+  background: #f4faf7;
+  border-color: #9ecbbb;
+}
+
+.sourcing-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  color: var(--text-muted);
+}
+
+.sourcing-card-title {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text-primary);
+  line-height: 1.3;
+}
+
+.sourcing-card-desc {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  line-height: 1.35;
 }
 
 /* Badges */
@@ -696,6 +815,16 @@ textarea.input {
   font-size: 11.5px;
   font-weight: 600;
   white-space: nowrap;
+}
+
+.badge-btn {
+  border: none;
+  cursor: pointer;
+  font-family: var(--font-sans);
+}
+
+.badge-btn:hover {
+  filter: brightness(0.95);
 }
 
 .badge-neutral {
@@ -738,7 +867,7 @@ textarea.input {
 /* Catalog Grid */
 .catalog-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(285px, 1fr));
   gap: 16px;
   padding: 18px;
 }
@@ -753,7 +882,7 @@ textarea.input {
 }
 
 .catalog-img-wrap {
-  height: 176px;
+  height: 182px;
   background: var(--bg-subtle);
   position: relative;
   display: flex;
@@ -773,7 +902,7 @@ textarea.input {
   padding: 14px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 9px;
   flex: 1;
 }
 
@@ -986,7 +1115,7 @@ textarea.input {
 }
 
 .modal-panel.modal-xl {
-  max-width: 1020px;
+  max-width: 1060px;
 }
 
 .modal-header {
@@ -1014,6 +1143,7 @@ textarea.input {
   display: flex;
   align-items: center;
   gap: 8px;
+  flex-wrap: wrap;
 }
 
 .modal-body {
@@ -1131,14 +1261,14 @@ textarea.input {
 .status-chip-group {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: 7px;
 }
 
 .choice-chip {
   font-family: var(--font-sans);
   font-size: 12.5px;
   font-weight: 600;
-  padding: 7px 13px;
+  padding: 6px 12px;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border-strong);
   background: var(--bg-surface);
@@ -1153,6 +1283,12 @@ textarea.input {
   background: var(--tone-success-bg);
   border-color: var(--tone-success-fg);
   color: var(--tone-success-fg);
+}
+
+.choice-chip.is-selected.tone-info {
+  background: var(--tone-info-bg);
+  border-color: var(--tone-info-fg);
+  color: var(--tone-info-fg);
 }
 
 .choice-chip.is-selected.tone-warning {
@@ -1192,7 +1328,7 @@ textarea.input {
 
 .empty-state p {
   margin: 0;
-  max-width: 460px;
+  max-width: 480px;
   font-size: 13px;
 }
 
@@ -1206,7 +1342,6 @@ textarea.input {
   border-radius: var(--radius-sm);
 }
 
-/* Team chip list */
 .email-chip-list {
   display: flex;
   flex-wrap: wrap;

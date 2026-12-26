@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { X } from 'lucide-react';
+import { ExternalLink, Search, X } from 'lucide-react';
 import type {
   CountryCode,
   CurrencyCode,
@@ -9,16 +9,19 @@ import type {
   MovementType,
   OrderSaleTier,
   OrderStatus,
+  PickupStatus,
   Product,
   ReconcileStatus,
   WarehouseSetting,
 } from '../types';
 import {
+  COUNTRY_DEFAULT_CURRENCY,
   COUNTRY_LABELS,
   CURRENCY_SYMBOLS,
   CUSTOMER_TIER_META,
   MOVEMENT_TYPE_META,
   ORDER_STATUS_META,
+  PICKUP_STATUS_META,
 } from '../types';
 import {
   computeLandingUnitCostVnd,
@@ -26,6 +29,7 @@ import {
   generateCode,
   getRateForCurrency,
 } from '../utils/warehouse';
+import { buildMarketplaceSearchLinks, suggestNativeKeyword } from '../utils/sourcing';
 import { ImageUploader } from './ImageUploader';
 
 /* ----------------------- 1. PRODUCT MODAL ----------------------- */
@@ -33,48 +37,77 @@ export interface ProductDraft {
   sku: string;
   name: string;
   category: string;
+  batchName: string;
   originCountry: CountryCode;
   unit: string;
   shelfLocation: string;
+  variantBreakdown: string;
+  pickupStatus: PickupStatus;
   foreignPrice: number;
   foreignCurrency: CurrencyCode;
   costPrice: number;
   wholesalePrice: number;
   minWholesaleQty: number;
   retailPrice: number;
+  priceNote: string;
   stockQty: number;
   minStockAlert: number;
   imageUrl: string;
   supplierName: string;
   sourceLink: string;
+  fbLink: string;
+  nativeKeyword: string;
   notes: string;
 }
 
 export const ProductModal: React.FC<{
   initial?: Product | null;
+  prefill?: Partial<ProductDraft> | null;
   setting?: Partial<WarehouseSetting> | null;
   onClose: () => void;
   onSave: (draft: ProductDraft, existingId?: string) => Promise<void>;
-}> = ({ initial, setting, onClose, onSave }) => {
-  const [sku, setSku] = useState(initial?.sku || generateCode('SKU'));
-  const [name, setName] = useState(initial?.name || '');
-  const [category, setCategory] = useState(initial?.category || 'Hàng tiêu dùng');
-  const [originCountry, setOriginCountry] = useState<CountryCode>(initial?.originCountry || 'CN');
-  const [unit, setUnit] = useState(initial?.unit || 'Cái');
+}> = ({ initial, prefill, setting, onClose, onSave }) => {
+  const defaultCountry: CountryCode =
+    initial?.originCountry || prefill?.originCountry || 'TW';
+  const [sku, setSku] = useState(initial?.sku || prefill?.sku || generateCode('TW'));
+  const [name, setName] = useState(initial?.name || prefill?.name || '');
+  const [batchName, setBatchName] = useState(
+    initial?.batchName ?? prefill?.batchName ?? 'Hàng Đài 26/12'
+  );
+  const [category, setCategory] = useState(
+    initial?.category || prefill?.category || 'Bánh kẹo & Thực phẩm'
+  );
+  const [originCountry, setOriginCountry] = useState<CountryCode>(defaultCountry);
+  const [unit, setUnit] = useState(initial?.unit || 'Hộp');
   const [shelfLocation, setShelfLocation] = useState(initial?.shelfLocation || 'Kệ A1');
+  const [variantBreakdown, setVariantBreakdown] = useState(
+    initial?.variantBreakdown || prefill?.variantBreakdown || ''
+  );
+  const [pickupStatus, setPickupStatus] = useState<PickupStatus>(
+    initial?.pickupStatus || 'need_buy'
+  );
   const [foreignCurrency, setForeignCurrency] = useState<CurrencyCode>(
-    initial?.foreignCurrency || 'CNY'
+    initial?.foreignCurrency || COUNTRY_DEFAULT_CURRENCY[defaultCountry]
   );
   const [foreignPrice, setForeignPrice] = useState<number>(initial?.foreignPrice ?? 0);
   const [costPrice, setCostPrice] = useState<number>(initial?.costPrice ?? 0);
   const [wholesalePrice, setWholesalePrice] = useState<number>(initial?.wholesalePrice ?? 0);
-  const [minWholesaleQty, setMinWholesaleQty] = useState<number>(initial?.minWholesaleQty ?? 10);
+  const [minWholesaleQty, setMinWholesaleQty] = useState<number>(initial?.minWholesaleQty ?? 5);
   const [retailPrice, setRetailPrice] = useState<number>(initial?.retailPrice ?? 0);
-  const [stockQty, setStockQty] = useState<number>(initial?.stockQty ?? 0);
-  const [minStockAlert, setMinStockAlert] = useState<number>(initial?.minStockAlert ?? 10);
-  const [imageUrl, setImageUrl] = useState(initial?.imageUrl || '');
-  const [supplierName, setSupplierName] = useState(initial?.supplierName || '');
-  const [sourceLink, setSourceLink] = useState(initial?.sourceLink || '');
+  const [priceNote, setPriceNote] = useState(initial?.priceNote || '');
+  const [stockQty, setStockQty] = useState<number>(initial?.stockQty ?? 1);
+  const [minStockAlert, setMinStockAlert] = useState<number>(initial?.minStockAlert ?? 3);
+  const [imageUrl, setImageUrl] = useState(initial?.imageUrl || prefill?.imageUrl || '');
+  const [supplierName, setSupplierName] = useState(
+    initial?.supplierName || prefill?.supplierName || ''
+  );
+  const [sourceLink, setSourceLink] = useState(
+    initial?.sourceLink || prefill?.sourceLink || ''
+  );
+  const [fbLink, setFbLink] = useState(initial?.fbLink || prefill?.fbLink || '');
+  const [nativeKeyword, setNativeKeyword] = useState(
+    initial?.nativeKeyword || prefill?.nativeKeyword || ''
+  );
   const [notes, setNotes] = useState(initial?.notes || '');
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState('');
@@ -92,9 +125,16 @@ export const ProductModal: React.FC<{
       const est = Math.round(fPrice * rate);
       setCostPrice(est);
       if (!initial && wholesalePrice === 0) setWholesalePrice(Math.round(est * 1.18));
-      if (!initial && retailPrice === 0) setRetailPrice(Math.round(est * 1.45));
+      if (!initial && retailPrice === 0) setRetailPrice(Math.round(est * 1.42));
     }
   };
+
+  const quickMarketLinks = buildMarketplaceSearchLinks({
+    query: nativeKeyword || suggestNativeKeyword(name, originCountry).nativeKeyword || name,
+    vietnameseName: name,
+    country: originCountry,
+    storeAddress: supplierName,
+  }).slice(0, 3);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -105,25 +145,33 @@ export const ProductModal: React.FC<{
     setErr('');
     setSaving(true);
     try {
+      const resolvedKw =
+        nativeKeyword.trim() || suggestNativeKeyword(name, originCountry).nativeKeyword;
       await onSave(
         {
           sku: sku.trim().slice(0, 60),
           name: name.trim().slice(0, 200),
           category: category.trim().slice(0, 100),
+          batchName: batchName.trim().slice(0, 100),
           originCountry,
-          unit: (unit.trim() || 'Cái').slice(0, 40),
+          unit: (unit.trim() || 'Hộp').slice(0, 40),
           shelfLocation: shelfLocation.trim().slice(0, 80),
+          variantBreakdown: variantBreakdown.trim().slice(0, 300),
+          pickupStatus,
           foreignPrice: Math.max(0, Number(foreignPrice) || 0),
           foreignCurrency,
           costPrice: Math.max(0, Math.round(Number(costPrice) || 0)),
           wholesalePrice: Math.max(0, Math.round(Number(wholesalePrice) || 0)),
           minWholesaleQty: Math.max(1, Math.floor(Number(minWholesaleQty) || 1)),
           retailPrice: Math.max(0, Math.round(Number(retailPrice) || 0)),
+          priceNote: priceNote.trim().slice(0, 200),
           stockQty: Math.max(0, Math.floor(Number(stockQty) || 0)),
           minStockAlert: Math.max(0, Math.floor(Number(minStockAlert) || 0)),
           imageUrl,
-          supplierName: supplierName.trim().slice(0, 150),
+          supplierName: supplierName.trim().slice(0, 300),
           sourceLink: sourceLink.trim().slice(0, 1000),
+          fbLink: fbLink.trim().slice(0, 1000),
+          nativeKeyword: resolvedKw.slice(0, 200),
           notes: notes.trim().slice(0, 1000),
         },
         initial?.id
@@ -138,14 +186,14 @@ export const ProductModal: React.FC<{
 
   return (
     <div className="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="prod-modal-title">
-      <form className="modal-panel" onSubmit={handleSubmit}>
+      <form className="modal-panel modal-xl" onSubmit={handleSubmit}>
         <div className="modal-header">
           <div>
             <h2 id="prod-modal-title" className="modal-title">
-              {initial ? `Chỉnh Sửa Mặt Hàng — ${initial.sku}` : 'Thêm Mặt Hàng Mới Vào Kho Buôn'}
+              {initial ? `Chỉnh Sửa Mặt Hàng — ${initial.sku}` : 'Thêm Mặt Hàng Vào Kho (Đài • Hàn • Thái)'}
             </h2>
             <p className="modal-subtitle">
-              Thiết lập số lượng tồn, vị trí kệ, giá vốn, giá bán buôn (giá sỉ) và giá bán lẻ
+              Quản lý ảnh sản phẩm, phân loại vị/hộp, Giá bán lẻ - Giá giao sỉ, địa chỉ mua và tìm link Shopee / Coupang
             </p>
           </div>
           <button type="button" className="btn-icon" onClick={onClose} aria-label="Đóng">
@@ -160,11 +208,48 @@ export const ProductModal: React.FC<{
             </div>
           )}
 
-          <div className="form-section-title">1. Thông tin định danh & Vị trí kệ kho</div>
-          <div className="form-grid-3">
+          <div className="form-section-title">1. Thị trường, Đợt gom hàng & Phân loại số lượng</div>
+          <div className="form-grid-4">
+            <div>
+              <label htmlFor="prod-country" className="field-label">
+                Thị trường nguồn hàng
+              </label>
+              <select
+                id="prod-country"
+                className="input"
+                value={originCountry}
+                onChange={(e) => {
+                  const c = e.target.value as CountryCode;
+                  setOriginCountry(c);
+                  setForeignCurrency(COUNTRY_DEFAULT_CURRENCY[c]);
+                  if (name.trim()) {
+                    setNativeKeyword(suggestNativeKeyword(name, c).nativeKeyword);
+                  }
+                }}
+              >
+                {(Object.keys(COUNTRY_LABELS) as CountryCode[]).map((c) => (
+                  <option key={c} value={c}>
+                    {COUNTRY_LABELS[c]}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label htmlFor="prod-batch" className="field-label">
+                Đợt gom / Chuyến hàng
+              </label>
+              <input
+                id="prod-batch"
+                className="input"
+                maxLength={100}
+                placeholder="VD: Hàng Đài 26/12, Hàng Hàn..."
+                value={batchName}
+                onChange={(e) => setBatchName(e.target.value)}
+              />
+            </div>
             <div>
               <label htmlFor="prod-sku" className="field-label">
-                Mã SKU *
+                Mã SKU / STT *
               </label>
               <input
                 id="prod-sku"
@@ -175,6 +260,26 @@ export const ProductModal: React.FC<{
                 onChange={(e) => setSku(e.target.value)}
               />
             </div>
+            <div>
+              <label htmlFor="prod-pickup" className="field-label">
+                Trạng thái nhặt / gom hàng
+              </label>
+              <select
+                id="prod-pickup"
+                className="input"
+                value={pickupStatus}
+                onChange={(e) => setPickupStatus(e.target.value as PickupStatus)}
+              >
+                {(Object.keys(PICKUP_STATUS_META) as PickupStatus[]).map((st) => (
+                  <option key={st} value={st}>
+                    {PICKUP_STATUS_META[st].label}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <div className="form-grid-3">
             <div style={{ gridColumn: 'span 2' }}>
               <label htmlFor="prod-name" className="field-label">
                 Tên sản phẩm *
@@ -184,14 +289,16 @@ export const ProductModal: React.FC<{
                 className="input"
                 required
                 maxLength={200}
-                placeholder="VD: Áo khoác phao Quảng Châu / Serum Torriden 50ml..."
+                placeholder="VD: Bánh dứa Chiate, Trà 913 Tenren, Serum Torriden, Dầu hít Hong Thai..."
                 value={name}
-                onChange={(e) => setName(e.target.value)}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setName(val);
+                  const auto = suggestNativeKeyword(val, originCountry);
+                  setNativeKeyword(auto.nativeKeyword);
+                }}
               />
             </div>
-          </div>
-
-          <div className="form-grid-4">
             <div>
               <label htmlFor="prod-cat" className="field-label">
                 Nhóm hàng
@@ -204,22 +311,21 @@ export const ProductModal: React.FC<{
                 onChange={(e) => setCategory(e.target.value)}
               />
             </div>
+          </div>
+
+          <div className="form-grid-4">
             <div>
-              <label htmlFor="prod-country" className="field-label">
-                Xuất xứ
+              <label htmlFor="prod-stock" className="field-label">
+                Tổng số lượng
               </label>
-              <select
-                id="prod-country"
-                className="input"
-                value={originCountry}
-                onChange={(e) => setOriginCountry(e.target.value as CountryCode)}
-              >
-                {(Object.keys(COUNTRY_LABELS) as CountryCode[]).map((c) => (
-                  <option key={c} value={c}>
-                    {COUNTRY_LABELS[c]}
-                  </option>
-                ))}
-              </select>
+              <input
+                id="prod-stock"
+                type="number"
+                min={0}
+                className="input mono"
+                value={stockQty}
+                onChange={(e) => setStockQty(Number(e.target.value) || 0)}
+              />
             </div>
             <div>
               <label htmlFor="prod-unit" className="field-label">
@@ -229,31 +335,88 @@ export const ProductModal: React.FC<{
                 id="prod-unit"
                 className="input"
                 maxLength={40}
-                placeholder="Cái, Hộp, Set, Thùng..."
+                placeholder="Hộp, Set, Hũ, Gói..."
                 value={unit}
                 onChange={(e) => setUnit(e.target.value)}
               />
             </div>
-            <div>
-              <label htmlFor="prod-shelf" className="field-label">
-                Vị trí kệ kho
+            <div style={{ gridColumn: 'span 2' }}>
+              <label htmlFor="prod-variants" className="field-label">
+                Chi tiết phân loại vị / màu / hộp (kiểu Google Sheet của bạn)
               </label>
               <input
-                id="prod-shelf"
+                id="prod-variants"
                 className="input"
-                maxLength={80}
-                placeholder="VD: Kệ A2 - Tầng 3"
-                value={shelfLocation}
-                onChange={(e) => setShelfLocation(e.target.value)}
+                maxLength={300}
+                placeholder="VD: 2(đậu phộng) - 3(mè đen) - 1(đậu đỏ) hoặc 1(hộp 12c) - 1(hộp 24c)"
+                value={variantBreakdown}
+                onChange={(e) => setVariantBreakdown(e.target.value)}
               />
             </div>
           </div>
 
-          <div className="form-section-title">2. Giá vốn, Giá bán buôn (Sỉ) & Giá bán lẻ</div>
-          <div className="form-grid-3">
+          <div className="form-section-title">2. Giá Bán Lẻ, Giá Giao (Sỉ) & Giá Vốn Ngoại Tệ</div>
+          <div className="form-grid-4">
+            <div>
+              <label htmlFor="prod-retail" className="field-label">
+                Giá Bán Lẻ (VNĐ) *
+              </label>
+              <input
+                id="prod-retail"
+                type="number"
+                min={0}
+                className="input mono"
+                value={retailPrice}
+                onChange={(e) => setRetailPrice(Number(e.target.value) || 0)}
+              />
+              <div className="field-hint">Lãi lẻ: {retailMarginPct}%</div>
+            </div>
+            <div>
+              <label htmlFor="prod-wholesale" className="field-label">
+                Giá Giao / Giá Sỉ (VNĐ) *
+              </label>
+              <input
+                id="prod-wholesale"
+                type="number"
+                min={0}
+                className="input mono"
+                value={wholesalePrice}
+                onChange={(e) => setWholesalePrice(Number(e.target.value) || 0)}
+              />
+              <div className="field-hint">Lãi giao sỉ: {wholesaleMarginPct}%</div>
+            </div>
+            <div>
+              <label htmlFor="prod-price-note" className="field-label">
+                Ghi chú combo / hộp lớn nhỏ
+              </label>
+              <input
+                id="prod-price-note"
+                className="input"
+                maxLength={200}
+                placeholder="VD: 450k(1 hộp) - 850k(2 hộp)"
+                value={priceNote}
+                onChange={(e) => setPriceNote(e.target.value)}
+              />
+            </div>
+            <div>
+              <label htmlFor="prod-min-ws" className="field-label">
+                SL tối thiểu tính giá giao
+              </label>
+              <input
+                id="prod-min-ws"
+                type="number"
+                min={1}
+                className="input mono"
+                value={minWholesaleQty}
+                onChange={(e) => setMinWholesaleQty(Number(e.target.value) || 1)}
+              />
+            </div>
+          </div>
+
+          <div className="form-grid-4">
             <div>
               <label htmlFor="prod-fcurr" className="field-label">
-                Ngoại tệ nhập gốc
+                Ngoại tệ mua gốc
               </label>
               <select
                 id="prod-fcurr"
@@ -272,7 +435,7 @@ export const ProductModal: React.FC<{
             </div>
             <div>
               <label htmlFor="prod-fprice" className="field-label">
-                Giá web / xưởng ngoại tệ
+                Giá kệ / web ngoại tệ
               </label>
               <input
                 id="prod-fprice"
@@ -288,7 +451,7 @@ export const ProductModal: React.FC<{
             </div>
             <div>
               <label htmlFor="prod-cost" className="field-label">
-                Giá vốn về kho (VNĐ) *
+                Giá vốn quy đổi (VNĐ)
               </label>
               <input
                 id="prod-cost"
@@ -299,135 +462,134 @@ export const ProductModal: React.FC<{
                 onChange={(e) => setCostPrice(Number(e.target.value) || 0)}
               />
             </div>
-          </div>
-
-          <div className="form-grid-3">
             <div>
-              <label htmlFor="prod-wholesale" className="field-label">
-                Giá Bán Buôn / Sỉ (VNĐ) *
+              <label htmlFor="prod-shelf" className="field-label">
+                Vị trí kệ tại kho VN
               </label>
               <input
-                id="prod-wholesale"
-                type="number"
-                min={0}
-                className="input mono"
-                value={wholesalePrice}
-                onChange={(e) => setWholesalePrice(Number(e.target.value) || 0)}
+                id="prod-shelf"
+                className="input"
+                maxLength={80}
+                value={shelfLocation}
+                onChange={(e) => setShelfLocation(e.target.value)}
               />
-              <div className="field-hint">
-                Biên lãi sỉ: <strong>{wholesaleMarginPct}%</strong> ({formatVnd(wholesalePrice - costPrice)}/SP)
-              </div>
-            </div>
-            <div>
-              <label htmlFor="prod-min-ws" className="field-label">
-                SL tối thiểu áp giá buôn
-              </label>
-              <input
-                id="prod-min-ws"
-                type="number"
-                min={1}
-                className="input mono"
-                value={minWholesaleQty}
-                onChange={(e) => setMinWholesaleQty(Number(e.target.value) || 1)}
-              />
-              <div className="field-hint">Khách mua từ mức này được tính giá sỉ</div>
-            </div>
-            <div>
-              <label htmlFor="prod-retail" className="field-label">
-                Giá Bán Lẻ (VNĐ) *
-              </label>
-              <input
-                id="prod-retail"
-                type="number"
-                min={0}
-                className="input mono"
-                value={retailPrice}
-                onChange={(e) => setRetailPrice(Number(e.target.value) || 0)}
-              />
-              <div className="field-hint">
-                Biên lãi lẻ: <strong>{retailMarginPct}%</strong> ({formatVnd(retailPrice - costPrice)}/SP)
-              </div>
             </div>
           </div>
 
-          <div className="form-section-title">3. Số lượng tồn kho & Hình ảnh nhận diện</div>
+          <div className="form-section-title">
+            3. Ảnh Sản Phẩm, Địa Chỉ Mua & Tìm Link Mua (Shopee TW • Coupang • Shopee TH)
+          </div>
           <div className="form-grid-2">
-            <div className="form-grid-2">
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 11 }}>
               <div>
-                <label htmlFor="prod-stock" className="field-label">
-                  Tồn kho hiện tại
-                </label>
-                <input
-                  id="prod-stock"
-                  type="number"
-                  min={0}
-                  className="input mono"
-                  value={stockQty}
-                  onChange={(e) => setStockQty(Number(e.target.value) || 0)}
-                />
-              </div>
-              <div>
-                <label htmlFor="prod-alert" className="field-label">
-                  Cảnh báo sắp hết (≤)
-                </label>
-                <input
-                  id="prod-alert"
-                  type="number"
-                  min={0}
-                  className="input mono"
-                  value={minStockAlert}
-                  onChange={(e) => setMinStockAlert(Number(e.target.value) || 0)}
-                />
-              </div>
-              <div style={{ gridColumn: 'span 2' }}>
                 <label htmlFor="prod-supplier" className="field-label">
-                  Tên xưởng / Nguồn hàng nước ngoài
+                  Địa chỉ cửa hàng / Nơi mua (Costco, PX Mart, Chiate, Coupang, Shopee...)
                 </label>
                 <input
                   id="prod-supplier"
                   className="input"
-                  maxLength={150}
-                  placeholder="VD: Xưởng Bạch Mã Quảng Châu / Olive Young..."
+                  maxLength={300}
+                  placeholder="VD: Costco Đài Bắc, PX Mart, Watsons Ximending, Olive Young..."
                   value={supplierName}
                   onChange={(e) => setSupplierName(e.target.value)}
                 />
               </div>
-              <div style={{ gridColumn: 'span 2' }}>
+
+              <div>
+                <label htmlFor="prod-native-kw" className="field-label">
+                  Từ khóa tìm nhanh trên sàn ngoại
+                </label>
+                <input
+                  id="prod-native-kw"
+                  className="input"
+                  maxLength={200}
+                  placeholder="VD: 佳德 鳳梨酥 / 토리든 세럼 / หงส์ไทย"
+                  value={nativeKeyword}
+                  onChange={(e) => setNativeKeyword(e.target.value)}
+                />
+                {name.trim() && (
+                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 6 }}>
+                    {quickMarketLinks.map((m) => (
+                      <a
+                        key={m.id}
+                        href={m.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="btn-secondary btn-sm"
+                      >
+                        <Search size={12} /> {m.badge} <ExternalLink size={11} />
+                      </a>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div>
                 <label htmlFor="prod-link" className="field-label">
-                  Link gốc đặt hàng (1688 / Taobao / Web...)
+                  Link mua sản phẩm (Shopee TW `tw.shp.ee`, Coupang, Olive Young, Shopee TH...)
                 </label>
                 <input
                   id="prod-link"
                   className="input"
                   maxLength={1000}
-                  placeholder="https://..."
+                  placeholder="https://tw.shp.ee/... hoặc https://www.coupang.com/..."
                   value={sourceLink}
                   onChange={(e) => setSourceLink(e.target.value)}
                 />
               </div>
+
+              <div>
+                <label htmlFor="prod-fb-link" className="field-label">
+                  Link bài đăng Facebook gom hàng
+                </label>
+                <input
+                  id="prod-fb-link"
+                  className="input"
+                  maxLength={1000}
+                  placeholder="https://www.facebook.com/share/..."
+                  value={fbLink}
+                  onChange={(e) => setFbLink(e.target.value)}
+                />
+              </div>
             </div>
 
-            <ImageUploader
-              id="prod-img-upload"
-              label="Ảnh mẫu sản phẩm chuẩn tại kho"
-              hint="Tải ảnh hoặc Ctrl+V dán ảnh để nhân viên nhặt hàng & đối chiếu"
-              value={imageUrl}
-              onChange={setImageUrl}
-            />
-          </div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 11 }}>
+              <ImageUploader
+                id="prod-img-upload"
+                label="Ảnh mặt hàng trong kho (Hỗ trợ Ctrl+V dán ảnh từ FB/Shopee/Coupang)"
+                hint="Bấm chọn ảnh, chụp camera hoặc Ctrl+V dán ảnh trực tiếp"
+                value={imageUrl}
+                onChange={setImageUrl}
+              />
 
-          <div>
-            <label htmlFor="prod-notes" className="field-label">
-              Ghi chú quy cách đóng thùng / chính sách sỉ
-            </label>
-            <textarea
-              id="prod-notes"
-              rows={2}
-              maxLength={1000}
-              className="input"
-              value={notes}
-              onChange={(e) => setNotes(e.target.value)}
-            />
+              <div className="form-grid-2">
+                <div>
+                  <label htmlFor="prod-alert" className="field-label">
+                    Cảnh báo sắp hết (≤)
+                  </label>
+                  <input
+                    id="prod-alert"
+                    type="number"
+                    min={0}
+                    className="input mono"
+                    value={minStockAlert}
+                    onChange={(e) => setMinStockAlert(Number(e.target.value) || 0)}
+                  />
+                </div>
+                <div>
+                  <label htmlFor="prod-notes" className="field-label">
+                    Ghi chú hạn dùng / đóng gói
+                  </label>
+                  <input
+                    id="prod-notes"
+                    className="input"
+                    maxLength={1000}
+                    value={notes}
+                    onChange={(e) => setNotes(e.target.value)}
+                  />
+                </div>
+              </div>
+            </div>
           </div>
         </div>
 
@@ -498,23 +660,25 @@ export const OrderModal: React.FC<{
   const [productName, setProductName] = useState(initial?.productName || '');
   const [variantNote, setVariantNote] = useState(initial?.variantNote || '');
   const [sourceCountry, setSourceCountry] = useState<Exclude<CountryCode, 'VN'>>(
-    initial?.sourceCountry || 'CN'
+    initial?.sourceCountry || 'TW'
   );
-  const [sourcePlatform, setSourcePlatform] = useState(initial?.sourcePlatform || '1688.com');
+  const [sourcePlatform, setSourcePlatform] = useState(
+    initial?.sourcePlatform || 'Shopee TW / Costco Đài'
+  );
   const [sourceLink, setSourceLink] = useState(initial?.sourceLink || '');
   const [trackingCode, setTrackingCode] = useState(initial?.trackingCode || '');
   const [foreignCurrency, setForeignCurrency] = useState<CurrencyCode>(
-    initial?.foreignCurrency || 'CNY'
+    initial?.foreignCurrency || 'TWD'
   );
   const [foreignUnitPrice, setForeignUnitPrice] = useState<number>(initial?.foreignUnitPrice ?? 0);
   const [exchangeRate, setExchangeRate] = useState<number>(
-    initial?.exchangeRate ?? getRateForCurrency('CNY', setting)
+    initial?.exchangeRate ?? getRateForCurrency('TWD', setting)
   );
-  const [quantity, setQuantity] = useState<number>(initial?.quantity ?? 10);
+  const [quantity, setQuantity] = useState<number>(initial?.quantity ?? 5);
   const [receivedQty, setReceivedQty] = useState<number>(initial?.receivedQty ?? 0);
   const [weightKg, setWeightKg] = useState<number>(initial?.weightKg ?? 1);
   const [shippingRatePerKg, setShippingRatePerKg] = useState<number>(
-    initial?.shippingRatePerKg ?? (setting?.defaultShippingPerKg || 32000)
+    initial?.shippingRatePerKg ?? (setting?.defaultShippingPerKg || 150000)
   );
   const [serviceFeeVnd, setServiceFeeVnd] = useState<number>(initial?.serviceFeeVnd ?? 0);
   const [unitSellPriceVnd, setUnitSellPriceVnd] = useState<number>(initial?.unitSellPriceVnd ?? 0);
@@ -548,15 +712,16 @@ export const OrderModal: React.FC<{
     if (!p) return;
     setProductSku(p.sku);
     setProductName(p.name);
+    if (p.variantBreakdown && !variantNote) setVariantNote(p.variantBreakdown);
     if (p.originCountry !== 'VN') setSourceCountry(p.originCountry);
     setForeignCurrency(p.foreignCurrency);
     setExchangeRate(getRateForCurrency(p.foreignCurrency, setting));
     setForeignUnitPrice(p.foreignPrice);
+    if (p.supplierName) setSourcePlatform(p.supplierName.slice(0, 120));
     if (p.sourceLink) setSourceLink(p.sourceLink);
     if (p.imageUrl && !orderImage) setOrderImage(p.imageUrl);
     if (saleTier === 'wholesale') {
       setUnitSellPriceVnd(p.wholesalePrice);
-      if (quantity < p.minWholesaleQty) setQuantity(p.minWholesaleQty);
     } else if (saleTier === 'retail') {
       setUnitSellPriceVnd(p.retailPrice);
     } else {
@@ -598,7 +763,7 @@ export const OrderModal: React.FC<{
           productName: productName.trim().slice(0, 200),
           variantNote: variantNote.trim().slice(0, 200),
           sourceCountry,
-          sourcePlatform: sourcePlatform.trim().slice(0, 80),
+          sourcePlatform: sourcePlatform.trim().slice(0, 120),
           sourceLink: sourceLink.trim().slice(0, 1000),
           trackingCode: trackingCode.trim().slice(0, 120),
           foreignCurrency,
@@ -640,10 +805,10 @@ export const OrderModal: React.FC<{
         <div className="modal-header">
           <div>
             <h2 id="ord-modal-title" className="modal-title">
-              {initial ? `Cập Nhật Đơn Order — ${initial.orderCode}` : 'Nhận Đơn Order Hàng Nước Ngoài Mới'}
+              {initial ? `Cập Nhật Đơn Order — ${initial.orderCode}` : 'Nhận Đơn Order Hàng Đài • Hàn • Thái Mới'}
             </h2>
             <p className="modal-subtitle">
-              Tính tự động tỷ giá ngoại tệ, cước cân nặng, giá bán buôn/bán lẻ, tiền cọc và ảnh đối chiếu
+              Tính tự động tỷ giá TWD / KRW / THB, cước bay, Giá giao sỉ / Giá lẻ, tiền cọc và ảnh đối chiếu
             </p>
           </div>
           <button type="button" className="btn-icon" onClick={onClose} aria-label="Đóng">
@@ -673,7 +838,7 @@ export const OrderModal: React.FC<{
             </div>
             <div>
               <label htmlFor="ord-tier" className="field-label">
-                Hình thức nhận order
+                Hình thức giá
               </label>
               <select
                 id="ord-tier"
@@ -683,7 +848,7 @@ export const OrderModal: React.FC<{
                   const nextTier = e.target.value as OrderSaleTier;
                   setSaleTier(nextTier);
                   if (nextTier === 'stock_import' && !customerName) {
-                    setCustomerName('Nhập Ôm Lô Về Kho Tổng');
+                    setCustomerName('Kho Nhập Sẵn Đợt Mới');
                   }
                   const p = products.find((x) => x.id === productId);
                   if (p) {
@@ -697,8 +862,8 @@ export const OrderModal: React.FC<{
                   }
                 }}
               >
-                <option value="wholesale">Khách Sỉ / Bán Buôn</option>
-                <option value="retail">Khách Lẻ / Mua Hộ Lẻ</option>
+                <option value="wholesale">Khách Sỉ (Giá Giao)</option>
+                <option value="retail">Khách Lẻ (Giá Bán Lẻ)</option>
                 <option value="stock_import">Kho Tự Nhập Ôm Lô</option>
               </select>
             </div>
@@ -778,11 +943,11 @@ export const OrderModal: React.FC<{
             </div>
           </div>
 
-          <div className="form-section-title">2. Mặt hàng nước ngoài & Mã vận đơn quốc tế</div>
+          <div className="form-section-title">2. Mặt hàng Đài / Hàn / Thái & Điểm mua</div>
           <div className="form-grid-3">
             <div>
               <label htmlFor="ord-pick-prod" className="field-label">
-                Liên kết SKU có sẵn trong kho (tùy chọn)
+                Chọn mặt hàng từ kho / Đợt gom
               </label>
               <select
                 id="ord-pick-prod"
@@ -790,7 +955,7 @@ export const OrderModal: React.FC<{
                 value={productId}
                 onChange={(e) => handlePickProduct(e.target.value)}
               >
-                <option value="">-- Hàng order lẻ mới (chưa có SKU) --</option>
+                <option value="">-- Hàng khách gửi link riêng --</option>
                 {products.map((p) => (
                   <option key={p.id} value={p.id}>
                     [{p.sku}] {p.name}
@@ -806,7 +971,7 @@ export const OrderModal: React.FC<{
                 id="ord-prod-name"
                 className="input"
                 required
-                placeholder="VD: Thùng 100 set mặt nạ Mediheal nội địa Hàn..."
+                placeholder="VD: Bánh dứa Chiate 12c, Trà 913 Tenren, Serum Torriden..."
                 value={productName}
                 onChange={(e) => setProductName(e.target.value)}
               />
@@ -816,25 +981,31 @@ export const OrderModal: React.FC<{
           <div className="form-grid-4">
             <div>
               <label htmlFor="ord-variant" className="field-label">
-                Màu sắc / Size / Quy cách
+                Vị / Màu / Hộp
               </label>
               <input
                 id="ord-variant"
                 className="input"
-                placeholder="VD: Màu Đen, Ri 5 size..."
+                placeholder="VD: 2 đậu phộng - 3 mè đen..."
                 value={variantNote}
                 onChange={(e) => setVariantNote(e.target.value)}
               />
             </div>
             <div>
               <label htmlFor="ord-country" className="field-label">
-                Quốc gia order
+                Thị trường mua
               </label>
               <select
                 id="ord-country"
                 className="input"
                 value={sourceCountry}
-                onChange={(e) => setSourceCountry(e.target.value as Exclude<CountryCode, 'VN'>)}
+                onChange={(e) => {
+                  const c = e.target.value as Exclude<CountryCode, 'VN'>;
+                  setSourceCountry(c);
+                  const curr = COUNTRY_DEFAULT_CURRENCY[c];
+                  setForeignCurrency(curr);
+                  setExchangeRate(getRateForCurrency(curr, setting));
+                }}
               >
                 {(Object.keys(COUNTRY_LABELS) as CountryCode[])
                   .filter((c) => c !== 'VN')
@@ -847,31 +1018,31 @@ export const OrderModal: React.FC<{
             </div>
             <div>
               <label htmlFor="ord-platform" className="field-label">
-                Sàn / Xưởng mua
+                Nơi mua (Shopee TW / Coupang / Costco...)
               </label>
               <input
                 id="ord-platform"
                 className="input"
-                placeholder="1688, Taobao, Coupang, Amazon..."
+                placeholder="Shopee TW, Coupang, PX Mart, Costco..."
                 value={sourcePlatform}
                 onChange={(e) => setSourcePlatform(e.target.value)}
               />
             </div>
             <div>
               <label htmlFor="ord-tracking" className="field-label">
-                Mã vận đơn (Tracking)
+                Chuyến bay / Mã vận đơn
               </label>
               <input
                 id="ord-tracking"
                 className="input mono"
-                placeholder="SF..., YT..., UPS..."
+                placeholder="VD: Đợt Đài 26/12, KE882..."
                 value={trackingCode}
                 onChange={(e) => setTrackingCode(e.target.value)}
               />
             </div>
           </div>
 
-          <div className="form-section-title">3. Tính giá vốn ngoại tệ, Giá bán (Buôn/Lẻ) & Đặt cọc</div>
+          <div className="form-section-title">3. Tính giá vốn ngoại tệ, Giá báo khách & Đặt cọc</div>
           <div className="form-grid-4">
             <div>
               <label htmlFor="ord-curr" className="field-label">
@@ -896,7 +1067,7 @@ export const OrderModal: React.FC<{
             </div>
             <div>
               <label htmlFor="ord-fprice" className="field-label">
-                Đơn giá web ngoại tệ
+                Đơn giá mua ngoại tệ
               </label>
               <input
                 id="ord-fprice"
@@ -954,7 +1125,7 @@ export const OrderModal: React.FC<{
             </div>
             <div>
               <label htmlFor="ord-shiprate" className="field-label">
-                Cước vận chuyển / kg (VNĐ)
+                Cước bay / kg (VNĐ)
               </label>
               <input
                 id="ord-shiprate"
@@ -967,7 +1138,7 @@ export const OrderModal: React.FC<{
             </div>
             <div>
               <label htmlFor="ord-fee" className="field-label">
-                Phụ phí nội địa / kiểm đếm
+                Phụ phí ship nội địa ngoại
               </label>
               <input
                 id="ord-fee"
@@ -996,7 +1167,7 @@ export const OrderModal: React.FC<{
           <div className="form-grid-2">
             <div>
               <label htmlFor="ord-sell-unit" className="field-label">
-                Đơn giá báo khách ({saleTier === 'wholesale' ? 'Giá Buôn' : saleTier === 'retail' ? 'Giá Lẻ' : 'Giá Vốn Nhập'}) VNĐ/SP
+                Đơn giá báo khách ({saleTier === 'wholesale' ? 'Giá Giao Sỉ' : saleTier === 'retail' ? 'Giá Bán Lẻ' : 'Giá Vốn Nhập'}) VNĐ/SP
               </label>
               <input
                 id="ord-sell-unit"
@@ -1065,12 +1236,12 @@ export const OrderModal: React.FC<{
           <div className="form-grid-2">
             <div>
               <label htmlFor="ord-link" className="field-label">
-                Link sản phẩm gốc
+                Link mua sản phẩm gốc (Shopee TW / Coupang / Shopee TH...)
               </label>
               <input
                 id="ord-link"
                 className="input"
-                placeholder="https://..."
+                placeholder="https://tw.shp.ee/... hoặc https://www.coupang.com/..."
                 value={sourceLink}
                 onChange={(e) => setSourceLink(e.target.value)}
               />
@@ -1082,7 +1253,7 @@ export const OrderModal: React.FC<{
               <input
                 id="ord-notes"
                 className="input"
-                placeholder="Ghi chú đóng gỗ, bảo hiểm hàng dễ vỡ, hạn giao..."
+                placeholder="Ghi chú ngày bay, hạn dùng ngắn, bọc chống sốc..."
                 value={notes}
                 onChange={(e) => setNotes(e.target.value)}
               />
@@ -1103,7 +1274,7 @@ export const OrderModal: React.FC<{
   );
 };
 
-/* ----------------------- 3. STOCK MOVEMENT MODAL (XUẤT / NHẬP TỒN KHO) ----------------------- */
+/* ----------------------- 3. STOCK MOVEMENT MODAL ----------------------- */
 export interface MovementDraft {
   movementCode: string;
   type: MovementType;
@@ -1139,7 +1310,7 @@ export const StockMovementModal: React.FC<{
   );
   const [productId, setProductId] = useState(firstProd?.id || '');
   const [quantity, setQuantity] = useState<number>(
-    defaultType === 'export_wholesale' ? firstProd?.minWholesaleQty || 10 : 1
+    defaultType === 'export_wholesale' ? Math.min(firstProd?.minWholesaleQty || 5, Math.max(1, firstProd?.stockQty || 1)) : 1
   );
   const [unitPriceVnd, setUnitPriceVnd] = useState<number>(() => {
     if (!firstProd) return 0;
@@ -1162,7 +1333,6 @@ export const StockMovementModal: React.FC<{
     if (!p) return;
     if (nextType === 'export_wholesale') {
       setUnitPriceVnd(p.wholesalePrice);
-      if (quantity < p.minWholesaleQty) setQuantity(p.minWholesaleQty);
     } else if (nextType === 'export_retail') {
       setUnitPriceVnd(p.retailPrice);
     } else {
@@ -1225,7 +1395,7 @@ export const StockMovementModal: React.FC<{
               Lập Phiếu Xuất Tồn Kho / Nhập Kho
             </h2>
             <p className="modal-subtitle">
-              Tự động áp giá bán buôn hoặc bán lẻ, cập nhật số lượng tồn kho tức thì và lưu chứng từ đối chiếu
+              Tự động áp Giá giao sỉ hoặc Giá bán lẻ, cập nhật số lượng tồn kho tức thì và lưu ảnh chứng từ
             </p>
           </div>
           <button type="button" className="btn-icon" onClick={onClose} aria-label="Đóng">
@@ -1293,7 +1463,7 @@ export const StockMovementModal: React.FC<{
             >
               {products.map((p) => (
                 <option key={p.id} value={p.id}>
-                  [{p.sku}] {p.name} — Tồn: {p.stockQty} {p.unit} (Sỉ: {formatVnd(p.wholesalePrice)} | Lẻ:{' '}
+                  [{p.sku}] {p.name} — Tồn: {p.stockQty} {p.unit} (Giao sỉ: {formatVnd(p.wholesalePrice)} | Lẻ:{' '}
                   {formatVnd(p.retailPrice)})
                 </option>
               ))}
@@ -1366,12 +1536,12 @@ export const StockMovementModal: React.FC<{
             </div>
             <div>
               <label htmlFor="mov-partner" className="field-label">
-                Tên khách nhận / Nhà cung cấp
+                Tên khách nhận / Nguồn nhập
               </label>
               <input
                 id="mov-partner"
                 className="input"
-                placeholder="VD: Đại lý Minh Anh / Gửi chành xe..."
+                placeholder="VD: Chị Ngọc Lan / Chuyến bay Đài 26/12..."
                 value={partnerName}
                 onChange={(e) => setPartnerName(e.target.value)}
               />
@@ -1383,7 +1553,7 @@ export const StockMovementModal: React.FC<{
               <input
                 id="mov-ref"
                 className="input mono"
-                placeholder="VD: GHTK-88291 / Xe Hoàng Long"
+                placeholder="VD: GHTK-88291 / ViettelPost"
                 value={referenceCode}
                 onChange={(e) => setReferenceCode(e.target.value)}
               />
@@ -1393,7 +1563,7 @@ export const StockMovementModal: React.FC<{
           <ImageUploader
             id="mov-proof-img"
             label="Ảnh chụp kiện hàng xuất kho / Phiếu cân đối chiếu (Tùy chọn)"
-            hint="Chụp kiện hàng đóng gói giao nhà xe hoặc bill giao nhận"
+            hint="Chụp kiện hàng đóng gói giao khách hoặc bill giao nhận"
             value={proofImage}
             onChange={setProofImage}
           />
@@ -1480,10 +1650,10 @@ export const CustomerModal: React.FC<{
         <div className="modal-header">
           <div>
             <h2 id="cus-modal-title" className="modal-title">
-              {initial ? 'Cập Nhật Hồ Sơ Đối Tác' : 'Thêm Khách Sỉ / Khách Lẻ / Xưởng Ngoại'}
+              {initial ? 'Cập Nhật Hồ Sơ Đối Tác' : 'Thêm Khách Sỉ / Khách Lẻ / Điểm Mua Ngoại'}
             </h2>
             <p className="modal-subtitle">
-              Lưu thông tin đại lý lấy buôn, nhà xe gửi hàng và theo dõi công nợ
+              Lưu thông tin khách sỉ giá giao, nhà xe gửi hàng và theo dõi công nợ
             </p>
           </div>
           <button type="button" className="btn-icon" onClick={onClose} aria-label="Đóng">
@@ -1495,7 +1665,7 @@ export const CustomerModal: React.FC<{
           <div className="form-grid-3">
             <div style={{ gridColumn: 'span 2' }}>
               <label htmlFor="cus-name" className="field-label">
-                Tên khách hàng / Đại lý / Xưởng *
+                Tên khách hàng / Đại lý / Điểm mua *
               </label>
               <input
                 id="cus-name"
@@ -1527,7 +1697,7 @@ export const CustomerModal: React.FC<{
           <div className="form-grid-2">
             <div>
               <label htmlFor="cus-phone" className="field-label">
-                Số điện thoại / Zalo / WeChat
+                Số điện thoại / Zalo / Line / KakaoTalk
               </label>
               <input
                 id="cus-phone"
@@ -1570,7 +1740,7 @@ export const CustomerModal: React.FC<{
             <input
               id="cus-ship"
               className="input"
-              placeholder="VD: Gửi nhà xe Văn Minh bến Nước Ngầm / ViettelPost..."
+              placeholder="VD: Gửi ViettelPost / GHTK / Ship nội thành..."
               value={shippingNote}
               onChange={(e) => setShippingNote(e.target.value)}
             />
